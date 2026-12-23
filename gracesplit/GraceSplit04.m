@@ -42,7 +42,7 @@ void gsRestoreSplitClips(void) {
 
 void gsBannerPairHook(id self, SEL _cmd, id arg1, id arg2, id arg3, id arg4) {
     id item = gsForegroundBundleId();
-    if (gsPrefEnabled == YES && gsPrefBannerPair == YES) {
+    if (gsPrefEnabled == YES && gsPrefBannerPair == YES && !gsPrefFloatOnly) {
         if (item != nil && !gsIsWebAppSplit(item) &&
             gsSplitCardBundleId == nil && (gsSplitTopBundleId == nil || gsSplitGestureArmed == YES)) {
             gsBannerPendingItem = item;
@@ -178,12 +178,13 @@ __attribute__((constructor)) static void gsInstallSpringBoardHooks(void) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         gsRegisterIconActions();
+        GSFeaturePreferencesChanged();
     });
 }
 
 BOOL gsPrefBool(NSString *key, BOOL defaultValue) {
     id value = (__bridge_transfer id)CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)key, CFSTR("com.zer0.gracesplit"));
+        (__bridge CFStringRef)key, CFSTR("com.duck.splitview"));
     if (value != nil && [value respondsToSelector:@selector(boolValue)]) {
         return [value boolValue];
     }
@@ -193,7 +194,7 @@ BOOL gsPrefBool(NSString *key, BOOL defaultValue) {
 double gsPrefDouble(NSString *key, double defaultValue, double minimum,
                     double maximum) {
     id value = (__bridge_transfer id)CFPreferencesCopyAppValue(
-        (__bridge CFStringRef)key, CFSTR("com.zer0.gracesplit"));
+        (__bridge CFStringRef)key, CFSTR("com.duck.splitview"));
     double result = defaultValue;
     if (value != nil && [value respondsToSelector:@selector(doubleValue)]) {
         double number = [value doubleValue];
@@ -205,7 +206,7 @@ double gsPrefDouble(NSString *key, double defaultValue, double minimum,
 }
 
 void gsLoadPreferences(void) {
-    CFPreferencesAppSynchronize(CFSTR("com.zer0.gracesplit"));
+    CFPreferencesAppSynchronize(CFSTR("com.duck.splitview"));
     unsigned char preserved[7];
     memcpy(preserved, gsPrefReserved, sizeof(preserved));
     BOOL preservedLast = gsPrefReservedLast;
@@ -214,7 +215,7 @@ void gsLoadPreferences(void) {
     BOOL cardMenu = gsPrefBool(@"cardMenu", YES);
     BOOL iconMenu = gsPrefBool(@"iconMenu", YES);
     BOOL holdPair = gsPrefBool(@"holdPair", YES);
-    BOOL bannerPair = gsPrefBool(@"bannerPair", YES);
+    BOOL bannerPair = gsPrefBool(@"bannerPair", NO);
     BOOL bannerOnTop = gsPrefBool(@"bannerOnTop", YES);
     BOOL breakOnClose = gsPrefBool(@"breakOnClose", YES);
     BOOL compactKeyboard = gsPrefBool(@"compactKeyboard", YES);
@@ -246,6 +247,8 @@ void gsLoadPreferences(void) {
     gsPrefThrowClose = throwClose;
     gsPrefLog = log;
     gsPrefReservedLast = preservedLast;
+    GSReloadFeaturePreferences();
+    if (gsPrefFloatOnly) gsPrefBannerPair = NO;
 }
 
 
@@ -253,6 +256,7 @@ void gsPreferencesChanged(void) {
     BOOL wasEnabled = gsPrefEnabled;
     gsLoadPreferences();
     if (wasEnabled == YES && (gsPrefEnabled & 1) == 0) {
+        GSInvalidateFloatRequests();
         if (gsSplitTopBundleId != nil) {
             gsTeardownSplit(NO);
         }
@@ -276,13 +280,16 @@ void gsPreferencesChanged(void) {
 void gsSchedulePreferencesReload(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gsPreferencesChanged();
+        if (gsPrefEnabled && !gsPrefFloatOnly) gsRegisterIconActions();
+        GSFeaturePreferencesChanged();
+        gsUpdateCardMenus(gsSwitcherController, YES);
     });
 }
 
 void gsPublishCompactKeyboardState(BOOL active) {
     BOOL allowed = gsPrefCompactKeyboard == YES && active;
     if (gsCompactKeyboardToken < 0) {
-        notify_register_check("com.zer0.gracesplit.compactkeyboard", &gsCompactKeyboardToken);
+        notify_register_check("com.duck.splitview.compactkeyboard", &gsCompactKeyboardToken);
     }
     uint64_t value = 0;
     if (allowed) {
@@ -298,7 +305,7 @@ void gsPublishCompactKeyboardState(BOOL active) {
     if (gsCompactKeyboardToken < 0 || gsCompactKeyboardState == value) return;
     gsCompactKeyboardState = value;
     notify_set_state(gsCompactKeyboardToken, value);
-    notify_post("com.zer0.gracesplit.compactkeyboard");
+    notify_post("com.duck.splitview.compactkeyboard");
 }
 
 NSString *gsPairKey(NSString *top, NSString *bottom) {
@@ -423,6 +430,17 @@ void gsSetSplitWindowsVisible(BOOL visible) {
 }
 
 void gsClearSplitState(void) {
+    // Restore only the exact host we changed, before losing role-to-scene identity.
+    for (_G573996df *item in gsItemsByBundle.allValues) {
+        UIView *host = item.duckSplitKeyboardHost;
+        if (host && item.sceneView && [host isDescendantOfView:item.sceneView]) {
+            host.transform = item.duckSplitKeyboardTransform;
+            host.alpha = item.duckSplitKeyboardAlpha;
+            host.layer.mask = item.duckSplitKeyboardMask;
+        }
+        item.duckSplitKeyboardHost = nil;
+        item.duckSplitKeyboardMask = nil;
+    }
     gsSplitGestureArmed = NO;
     gsSplitBottomBundleId = nil;
     gsSplitTopBundleId = nil;

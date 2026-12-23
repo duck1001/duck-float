@@ -38,8 +38,8 @@ static void gsShowKbModeList(NSInteger selected);
 
 void gsReapDeadItems(void) {
     for (_G573996df *item in [gsItemsByBundle allValues]) {
-        if (gsItemsByBundle[item.bundleId] != item) {
-            continue;
+        if (gsItemsByBundle[item.bundleId] != item || item.duckOpenCallbacks) {
+            continue; // The scene wait owns launch timeout and failure, not the reaper.
         }
         id processState = [item.app processState];
         int pid = (int)[processState pid];
@@ -81,10 +81,12 @@ void gsSplitTick(void) {
         if (hadStyle) {
             NSMutableArray *scenes = [NSMutableArray array];
             for (_G573996df *item in [gsItemsByBundle allValues]) {
+                GSApplyFloatShadow(item);
                 if (item.scene) {
                     [scenes addObject:item.scene];
                 }
             }
+            if (gsPanel.window) gsLayoutSidebar(YES);
             for (NSInteger role = 1; role < 3; role++) {
                 _G573996df *item = gsSplitItem(role);
                 if (item.splitCover) {
@@ -323,12 +325,12 @@ if (!gsSplitHostActive && !anyAway && !flagA) {
             pidState = ((uint64_t)(uint32_t)MAX(pid1, 0) << 32) | (uint32_t)MAX(pid2, 0);
         }
         if (gsKbNoAvoidToken < 0) {
-            notify_register_check("com.zer0.gracesplit.kbnoavoid", &gsKbNoAvoidToken);
+            notify_register_check("com.duck.splitview.kbnoavoid", &gsKbNoAvoidToken);
         }
         if (gsKbNoAvoidToken >= 0 && pidState != gsKbNoAvoidState) {
             gsKbNoAvoidState = pidState;
             notify_set_state(gsKbNoAvoidToken, pidState);
-            notify_post("com.zer0.gracesplit.kbnoavoid");
+            notify_post("com.duck.splitview.kbnoavoid");
         }
         double lift = 0;
         if (kbShown && gsFocusedSplitRole == 2 && (NSUInteger)(gsOrientation - 3) > 1) {
@@ -463,7 +465,9 @@ layoutItems:
             NSInteger orientation = gsPickOrientation(item, layout.orientation);
             if (orientation != item.orientation || layout.orientation != hostSeen) {
                 BOOL changed = orientation != item.orientation;
+                if (layout.orientation != hostSeen || changed) GSKeyboardWillLayoutItem(item);
                 item.orientation = orientation;
+                if (!item.splitRole && layout.orientation != hostSeen) GSRestoreFloatLayout(item);
                 if (changed) {
                     gsApplyOrientation(item);
                 }
@@ -484,6 +488,8 @@ layoutItems:
             } completion:nil];
         }
     }
+    // Also run on the free-only goto layoutItems path, after legacy split work.
+    GSKeyboardTick();
 }
 
 void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumber *y) {
@@ -514,6 +520,8 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
             gsShowUnsupportedItem(item);
             return;
         }
+        GSKeyboardWillMinimizeItem(item);
+        GSSaveFloatLayout(item);
     }
     if (!item.controls.hidden) {
         gsSetControlsVisible(item, NO);
@@ -590,9 +598,20 @@ void gsCloseItemForBundle(NSString *bundleId) {
 }
 
 void gsCloseItem(_G573996df *item, BOOL background) {
+    if (!item || gsItemsByBundle[item.bundleId] != item) return;
+    if (!item.window && item.duckOpenCallbacks && !item.scene) {
+        [gsItemsByBundle removeObjectForKey:item.bundleId];
+        GSResolveFloatLaunch(item, @"打开过程中被关掉了");
+        return;
+    }
+    // Restore the live keyboard while the scene and its original parent still exist.
+    GSKeyboardWillRemoveItem(item);
+    if (item.window && !item.splitRole && !item.minimized && !item.window.hidden &&
+        !item.throwing && !item.duckOpenCallbacks) GSSaveFloatLayout(item);
     if (item.splitRole != 0) {
         gsTeardownSplit(!gsSplitGestureArmed);
     }
+    if (gsItemsByBundle[item.bundleId] != item) return;
     [gsItemsByBundle removeObjectForKey:item.bundleId];
     NSString *identifier = [item.scene identifier];
     if (identifier) {
@@ -606,12 +625,14 @@ void gsCloseItem(_G573996df *item, BOOL background) {
     item.underLock = nil;
     gsInvalidateSceneView(item.sceneView);
     UIWindow *window = item.window;
-    [UIView animateWithDuration:0.2 animations:^{
-        window.alpha = 0;
-        window.transform = CGAffineTransformMakeScale(0.85, 0.85);
-    } completion:^(BOOL finished) {
-        window.hidden = YES;
-    }];
+    if (item.window) {
+        [UIView animateWithDuration:0.2 animations:^{
+            window.alpha = 0;
+            window.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        } completion:^(BOOL finished) {
+            window.hidden = YES;
+        }];
+    }
     if (background && item.scene && !gsAppIsForeground(item.bundleId)) {
         [item.scene updateSettingsWithBlock:^(id settings) {
             [settings setForeground:NO];
@@ -905,7 +926,12 @@ void gsUpdateWindowLevels(void) {
     }
 }
 
+#import "GSExternalKeyboard.h"
+
 void gsLayoutKeyboardHost(_G573996df *item) {
+    if (GSExternalLayoutKeyboardHost(item)) {
+        return;
+    }
     if (!item.sceneView) {
         return;
     }
@@ -918,6 +944,12 @@ void gsLayoutKeyboardHost(_G573996df *item) {
         if (!host) {
             return;
         }
+    }
+    if (item.duckSplitKeyboardHost != host) {
+        item.duckSplitKeyboardHost = host;
+        item.duckSplitKeyboardTransform = host.transform;
+        item.duckSplitKeyboardAlpha = host.alpha;
+        item.duckSplitKeyboardMask = host.layer.mask;
     }
     CGAffineTransform base = gsNormalizedTransform(host);
     CGAffineTransform transform = base;
@@ -1068,7 +1100,7 @@ __attribute__((constructor)) static void gsRegisterKbWillShow(void) {
     if (!gsIsSpringBoard()) {
         return;
     }
-    notify_register_dispatch("com.zer0.gracesplit.kbwillshow", &gsKbWillShowToken,
+    notify_register_dispatch("com.duck.splitview.kbwillshow", &gsKbWillShowToken,
                              dispatch_get_main_queue(), ^(int token) {
         if (!gsSplitTopBundleId || gsSplitGestureArmed) {
             return;
@@ -1108,7 +1140,7 @@ __attribute__((constructor)) static void gsRegisterKbWillHide(void) {
     if (!gsIsSpringBoard()) {
         return;
     }
-    notify_register_dispatch("com.zer0.gracesplit.kbwillhide", &gsKbWillHideToken,
+    notify_register_dispatch("com.duck.splitview.kbwillhide", &gsKbWillHideToken,
                              dispatch_get_main_queue(), ^(int token) {
         if (!gsSplitTopBundleId || gsSplitGestureArmed) {
             return;
@@ -1300,7 +1332,7 @@ __attribute__((constructor)) static void gsRegisterKbModeList(void) {
     if (!gsIsSpringBoard()) {
         return;
     }
-    notify_register_dispatch("com.zer0.gracesplit.kbmodelist", &gsKbModeListToken,
+    notify_register_dispatch("com.duck.splitview.kbmodelist", &gsKbModeListToken,
                              dispatch_get_main_queue(), ^(int token) {
         if (!gsSplitTopBundleId || gsSplitGestureArmed || !gsSplitEnabled) {
             return;
@@ -1323,7 +1355,7 @@ __attribute__((constructor)) static void gsRegisterKbDidShow(void) {
     if (!gsIsSpringBoard()) {
         return;
     }
-    notify_register_dispatch("com.zer0.gracesplit.kbdidshow", &gsKbDidShowToken,
+    notify_register_dispatch("com.duck.splitview.kbdidshow", &gsKbDidShowToken,
                              dispatch_get_main_queue(), ^(int token) {
         if (!gsSplitTopBundleId || gsSplitGestureArmed) {
             return;

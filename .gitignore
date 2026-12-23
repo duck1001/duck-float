@@ -1,0 +1,11 @@
+# Build outputs, local caches, and upstream prebuilt packages are not sources.
+*.deb
+.theos/
+packages/
+.build/
+*.o
+*.d
+*.dylib
+*.dSYM/
+__pycache__/
+*.pyc

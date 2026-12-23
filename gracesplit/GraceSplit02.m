@@ -278,11 +278,13 @@ void gsLayoutFloatWindow(_G573996df *item) {
     if (item.minimized) {
         return;
     }
+    GSKeyboardWillLayoutItem(item);
     if (item.throwing) {
         gsStopThrowing(item, nil);
     }
     if (item.splitRole) {
         gsLayoutSplitItem(item);
+        GSKeyboardDidLayoutItem(item);
         return;
     }
     if ([item.chrome.firstObject isHidden]) {
@@ -303,7 +305,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
         item.splitCaps = nil;
         [item.splitMenu removeFromSuperview];
         item.splitMenu = nil;
-        item.window.layer.shadowOpacity = 0.35;
+        // Dynamic shadow is reapplied after the content geometry is finalized.
     }
     GSWindowLayout geom = gsWindowGeom(item.window);
     CGFloat hostWidth = geom.fields[0];
@@ -439,6 +441,8 @@ void gsLayoutFloatWindow(_G573996df *item) {
     item.sceneView.center = CGPointMake(halfWidth, halfHeight);
     item.sceneView.transform = CGAffineTransformMakeScale(item.scale, item.scale);
     [item.content layoutIfNeeded];
+    GSKeyboardDidLayoutItem(item);
+    GSApplyFloatShadow(item);
 }
 
 void gsRefreshPanelCells(void) {
@@ -458,10 +462,7 @@ void gsRefreshPanelCells(void) {
         if (!cell) {
             cell = [_Ga28eeb66 new];
             cell.item = item;
-            cell.layer.shadowColor = UIColor.blackColor.CGColor;
-            cell.layer.shadowOpacity = 0.3;
-            cell.layer.shadowRadius = 7.0;
-            cell.layer.shadowOffset = CGSizeMake(0, 3.0);
+            cell.layer.shadowOpacity = 0; // Sized and styled in gsLayoutSidebar.
             UIView *clip = [UIView new];
             clip.backgroundColor = UIColor.systemBackgroundColor;
             clip.layer.cornerRadius = 16.0;
@@ -942,6 +943,14 @@ NSString *gsSceneHandleRequestClassName(void) {
 }
 
 void gsOpenFloatWindow(CGPoint spot, NSString *bundleId, void (^done)(NSString *error)) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ gsOpenFloatWindow(spot, bundleId, done); });
+        return;
+    }
+    if (!GSCanPresentFloatingUI()) {
+        if (done) done(@"当前无法显示浮窗，请先解锁并启用 Duck 浮窗");
+        return;
+    }
     void (^finish)(NSString *) = ^(NSString *error) {
         if (done) {
             done(error);
@@ -956,6 +965,14 @@ void gsOpenFloatWindow(CGPoint spot, NSString *bundleId, void (^done)(NSString *
     }
     _G573996df *item = gsItemsByBundle[bundleId];
     if (item) {
+        if (item.duckOpenCallbacks) {
+            [item.duckOpenCallbacks addObject:[finish copy]];
+            return;
+        }
+        if (!item.window) {
+            finish(@"目标 App 尚无可用窗口，请稍后重试");
+            return;
+        }
         if (item.window) {
             GSWindowLayout geom = gsWindowGeom(item.window);
             item.spot = CGPointMake(spot.x / geom.fields[0], spot.y / geom.fields[1]);
@@ -1029,9 +1046,13 @@ void gsOpenFloatWindow(CGPoint spot, NSString *bundleId, void (^done)(NSString *
     item.bundleId = bundleId;
     item.app = app;
     item.handle = handle;
+    item.duckOpenCallbacks = [NSMutableArray arrayWithObject:[finish copy]];
     gsItemsByBundle[bundleId] = item;
     gsLaunchFloatItem(item, ^(NSString *error) {
-        gsFinishOpenFloatWindow(bundleId, item, finish, spot, error);
+        if (!item.duckOpenCallbacks) return;
+        gsFinishOpenFloatWindow(bundleId, item, ^(NSString *result) {
+            GSResolveFloatLaunch(item, result);
+        }, spot, error);
     });
 }
 
@@ -1059,6 +1080,7 @@ void gsLaunchFloatItem(_G573996df *item, void (^done)(NSString *error)) {
 
 void gsFinishOpenFloatWindow(NSString *bundleId, _G573996df *item,
                              void (^done)(NSString *), CGPoint spot, NSString *error) {
+    if (!error && (!item.scene || !GSCanPresentFloatingUI())) error = @"场景不可用或设备已锁定";
     if (error || gsItemsByBundle[bundleId] != item) {
         if (gsItemsByBundle[bundleId] == item) {
             [gsItemsByBundle removeObjectForKey:bundleId];
@@ -1115,7 +1137,21 @@ void gsFinishOpenFloatWindow(NSString *bundleId, _G573996df *item,
     info[14] = geometry.orientation;
     item.orientation = gsPickOrientation(item, (NSInteger)info[14]);
     gsApplyOrientation(item);
+    if (gsItemsByBundle[bundleId] != item || !GSCanPresentFloatingUI()) {
+        if (gsItemsByBundle[bundleId] == item) gsCloseItem(item, YES);
+        done(@"窗口创建已取消");
+        return;
+    }
     gsBuildFloatWindow(spot, item);
+    if (!item.window || !item.sceneView || gsItemsByBundle[bundleId] != item || !GSCanPresentFloatingUI()) {
+        item.window.hidden = YES;
+        if (gsItemsByBundle[bundleId] == item) {
+            // The scene has already been acquired, so run normal teardown.
+            gsCloseItem(item, YES);
+        }
+        done(@"无法创建浮窗视图或当前设备已锁定");
+        return;
+    }
     if ([gsSplitLaunching containsObject:bundleId]) {
         [gsSplitLaunching removeObject:bundleId];
         [item.window.layer removeAllAnimations];
@@ -1267,16 +1303,29 @@ void gsApplyOrientation(_G573996df *item) {
     }];
 }
 
+UIView *GSSystemGestureSurface(void) {
+    if (!NSThread.isMainThread) return nil;
+    @try {
+        Class managerClass = NSClassFromString(gsGestureManagerClassName());
+        id manager = [managerClass respondsToSelector:@selector(sharedInstance)]
+            ? [managerClass sharedInstance] : nil;
+        id gestureWindow = [manager respondsToSelector:@selector(windowForSystemGestures)]
+            ? [manager windowForSystemGestures] : nil;
+        id gestureView = [gestureWindow respondsToSelector:@selector(_systemGestureView)]
+            ? [gestureWindow _systemGestureView] : gestureWindow;
+        return [gestureView isKindOfClass:UIView.class] ? gestureView : nil;
+    } @catch (__unused NSException *exception) { return nil; }
+}
+
 void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     item.sceneView = gsMakeSceneView(item);
+    if (!item.sceneView || !GSCanPresentFloatingUI()) return;
     id scene = [gsSceneManager() windowScene];
     _G0d5e4b2e *window = (_G0d5e4b2e *)gsWindowWithScene(_G0d5e4b2e.class, scene);
+    if (!window) return;
     window.windowLevel = UIWindowLevelStatusBar + 20.0;
     window.backgroundColor = UIColor.clearColor;
-    window.layer.shadowColor = UIColor.blackColor.CGColor;
-    window.layer.shadowOpacity = 0.35;
-    window.layer.shadowRadius = 14.0;
-    window.layer.shadowOffset = CGSizeMake(0, 6.0);
+    window.layer.shadowOpacity = 0; // Applied from preferences after layout.
     item.window = window;
     _Ge8418aa5 *content = [_Ge8418aa5 new];
     [window addSubview:content];
@@ -1362,6 +1411,8 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     UILongPressGestureRecognizer *longPress =
         [[UILongPressGestureRecognizer alloc] initWithTarget:grabberLongTarget action:@selector(fire:)];
     longPress.minimumPressDuration = 0.35;
+    longPress.name = @"Duck split drag";
+    longPress.enabled = !gsPrefFloatOnly;
     [grabber addGestureRecognizer:longPress];
     [content addSubview:grabber];
     item.grabber = grabber;
@@ -1384,6 +1435,8 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
                                        @"viewfinder", focusTarget);
     UIButton *splitButton = gsControlButton([UIColor colorWithRed:0.25 green:0.56 blue:1.0 alpha:1.0],
                                        @"rectangle.split.2x1", splitTarget);
+    splitButton.tag = 0x445350;
+    splitButton.hidden = gsPrefFloatOnly;
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[closeButton, minimizeButton,
                                                                           focusButton, splitButton]];
     stack.spacing = 2.0;
@@ -1529,18 +1582,11 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     item.wantScale = gsPrefFloatScale;
     GSWindowLayout geom = gsWindowGeom(window);
     item.spot = CGPointMake(spot.x / geom.fields[0], spot.y / geom.fields[1]);
+    GSRestoreFloatLayout(item);
     gsLayoutFloatWindow(item);
     gsRaiseItem(item);
-    Class managerClass = NSClassFromString(gsGestureManagerClassName());
-    id manager = [managerClass respondsToSelector:@selector(sharedInstance)]
-        ? [managerClass sharedInstance] : nil;
-    id gestureWindow = [manager respondsToSelector:@selector(windowForSystemGestures)]
-        ? [manager windowForSystemGestures] : nil;
-    id gestureView = gestureWindow;
-    if ([gestureWindow respondsToSelector:@selector(_systemGestureView)]) {
-        gestureView = [gestureWindow _systemGestureView];
-    }
-    if ([gestureView isKindOfClass:UIView.class]) {
+    UIView *gestureView = GSSystemGestureSurface();
+    if (gestureView) {
         struct {
             UIGestureRecognizer *__strong *slot;
             Class cls;
@@ -1564,6 +1610,7 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
             }
         }
     }
+    if (!GSCanPresentFloatingUI() || gsItemsByBundle[item.bundleId] != item) return;
     window.hidden = NO;
     window.transform = CGAffineTransformMakeScale(0.6, 0.6);
     window.alpha = 0;

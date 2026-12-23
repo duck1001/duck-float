@@ -157,9 +157,7 @@ void gsLayoutSidebar(BOOL rebuildCells) {
             double radius = MAX(8.0, round(scale * gsDisplayCornerRadius() * 10.0) / 10.0);
             cell.clip.layer.cornerRadius = radius;
             cell.shield.layer.cornerRadius = radius;
-            cell.layer.shadowPath =
-                [UIBezierPath bezierPathWithRoundedRect:cell.bounds
-                                           cornerRadius:radius].CGPath;
+            GSApplyPreviewShadow(cell, cell.bounds, radius, YES);
             double dotsH = 112.0;
             if (!landscape) {
                 dotsH = MIN(MAX(10.0, round(scale * 54.0)), 24.0);
@@ -1118,6 +1116,8 @@ void gsDismissApp(UIView *view, NSString *bundleId, BOOL flagA, BOOL flagB) {
 
 void gsOpenAppAtPoint(CGPoint point, NSString *bundleId, NSInteger tries,
                       BOOL flagA, BOOL flagB) {
+    if (!GSCanPresentFloatingUI() || !bundleId.length) return;
+    if (gsPrefFloatOnly) flagB = NO;
     _G573996df *item = gsItemsByBundle[bundleId];
     if (flagA && item.window) {
         if (!item.minimized) {
@@ -1158,7 +1158,17 @@ void gsOpenAppCompletion(NSString *bundleId, BOOL added, BOOL flagA, BOOL flagB,
         [gsSplitLaunching removeObject:bundleId];
     }
     if (error) {
-        gsShowToast(error, 2, 3);
+        if (GSCanPresentFloatingUI()) gsShowToast(error, 2, 3);
+        return;
+    }
+    if (!GSCanPresentFloatingUI()) return;
+    if (flagB && gsPrefFloatOnly) {
+        _G573996df *item = gsItemsByBundle[bundleId];
+        if (item.window && !item.splitRole && !item.minimized) {
+            item.window.hidden = NO;
+            item.window.alpha = 1;
+            gsRaiseItem(item);
+        }
         return;
     }
     if (flagB) {
@@ -1194,6 +1204,7 @@ void gsMinimizeAppBlock(NSString *bundleId) {
 }
 
 void gsShowSplitCard(NSString *bundleId, BOOL fromDock) {
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) return;
     _G573996df *item = gsItemsByBundle[bundleId];
     if (!fromDock && !(item.window && item.splitRole == 0)) {
         return;
@@ -1270,6 +1281,7 @@ void gsHideSplitWindowCompletion(NSString *bundleId, _G573996df *item) {
 }
 
 void gsShowSplitCardWindow(UIImage *icon, BOOL hideClose) {
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) return;
     if (!gsSplitCardWindow) {
         _G0d5e4b2e *window = gsWindowWithScene([_G0d5e4b2e class], [gsSceneManager() windowScene]);
         window.backgroundColor = [UIColor clearColor];

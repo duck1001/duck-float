@@ -10,7 +10,7 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.title = @"优雅分屏";
+    self.title = @"Duck 浮窗";
     [self reloadSpecifiers];
 }
 
@@ -57,7 +57,7 @@
                 lastGroup = specifier;
             }
         }
-        NSString *footer = [NSString stringWithFormat:@"\n%@\n版本：%s%@\n© %s %s", @"自在于心，优雅于行", "1.0.0", @"", "2026", "zer0moon"];
+        NSString *footer = @"Duck 浮窗\n版本：0.0.1\n基于 GraceSplit 源码修改，保留原作者署名。\n开发版：未编译、未实机验证。";
         [lastGroup setProperty:footer forKey:@"footerText"];
         [self applyIconsToSpecifiers:specifiers];
         _specifiers = specifiers;
@@ -81,6 +81,7 @@
 
 - (NSArray *)gs_applyDependencies {
     BOOL enabled = [self gs_switchOn:@"enabled"];
+    BOOL floatOnly = [self gs_switchOn:@"floatOnly"];
     NSMutableArray *changed = [NSMutableArray array];
     for (PSSpecifier *specifier in _specifiers) {
         NSString *key = [specifier propertyForKey:@"key"];
@@ -89,6 +90,9 @@
         }
         NSString *parent = [specifier propertyForKey:@"gsParent"];
         BOOL on = enabled && (!parent || [self gs_switchOn:parent]);
+        if (floatOnly &&
+            [@[@"bannerPair", @"bannerOnTop", @"breakOnClose", @"landscapeIsland",
+               @"compactKeyboard", @"kbToolbar", @"kbSpaceMic", @"kbWxGlobe", @"kbDockHeight"] containsObject:key]) on = NO;
         id current = [specifier propertyForKey:PSEnabledKey];
         if (!current || [current boolValue] != on) {
             [specifier setProperty:@(on) forKey:PSEnabledKey];
@@ -107,11 +111,11 @@
 
 - (void)resetAll:(PSSpecifier *)specifier {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"重置所有设置"
-                                                                   message:@"所有开关恢复成默认值（不影响当前授权状态）。"
+                                                                   message:@"所有设置将恢复默认值，包括圆盘应用与顺序、键盘覆盖、阴影和各 App 的窗口布局。"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"重置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.zer0.gracesplit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        CFArrayRef keys = CFPreferencesCopyKeyList(CFSTR("com.duck.splitview"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
         if (keys) {
             NSMutableArray *remove = [NSMutableArray array];
             for (id key in (__bridge NSArray *)keys) {
@@ -121,11 +125,11 @@
             }
             CFRelease(keys);
             if (remove.count) {
-                CFPreferencesSetMultiple(NULL, (__bridge CFArrayRef)remove, CFSTR("com.zer0.gracesplit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+                CFPreferencesSetMultiple(NULL, (__bridge CFArrayRef)remove, CFSTR("com.duck.splitview"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
             }
         }
-        CFPreferencesSynchronize(CFSTR("com.zer0.gracesplit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-        notify_post("com.zer0.gracesplit.settingschanged");
+        CFPreferencesSynchronize(CFSTR("com.duck.splitview"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        notify_post("com.duck.splitview.settingschanged");
         [self reloadSpecifiers];
     }]];
     [self presentViewController:alert animated:YES completion:nil];

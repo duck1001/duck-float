@@ -1132,7 +1132,7 @@ NSData *gsJPEGData(UIImage *image) {
 
 void gsPublishKeyboardOrientation(void) {
     if (gsKbDebugToken < 0) {
-        notify_register_check("com.zer0.gracesplit.kbdbg", &gsKbDebugToken);
+        notify_register_check("com.duck.splitview.kbdbg", &gsKbDebugToken);
     }
     uint64_t state = 0;
     if (gsKbDebugToken >= 0 && notify_get_state(gsKbDebugToken, &state) == 0 && state != gsKbDebugState) {
@@ -1149,19 +1149,19 @@ void gsPublishKeyboardOrientation(void) {
         }
     }
     if (gsKbOrientToken < 0) {
-        notify_register_check("com.zer0.gracesplit.kborient", &gsKbOrientToken);
+        notify_register_check("com.duck.splitview.kborient", &gsKbOrientToken);
     }
     if (gsKbOrientToken >= 0 && value != gsKbOrientState) {
         gsKbOrientState = value;
         notify_set_state(gsKbOrientToken, value);
-        notify_post("com.zer0.gracesplit.kborient");
+        notify_post("com.duck.splitview.kborient");
     }
 }
 
 void gsPublishKeyboardRadius(double radius) {
     long last = gsKbRadiusState;
     if (gsKbRadiusToken < 0) {
-        notify_register_check("com.zer0.gracesplit.kbradius", &gsKbRadiusToken);
+        notify_register_check("com.duck.splitview.kbradius", &gsKbRadiusToken);
     }
     double value = MAX(radius, 0);
     long state = (long)round(value * 100);
@@ -1170,7 +1170,7 @@ void gsPublishKeyboardRadius(double radius) {
     }
     gsKbRadiusState = state;
     notify_set_state(gsKbRadiusToken, gsKbRadiusState);
-    notify_post("com.zer0.gracesplit.kbradius");
+    notify_post("com.duck.splitview.kbradius");
 }
 
 void gsScheduleHomePress(void) {

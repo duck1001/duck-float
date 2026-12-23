@@ -184,6 +184,10 @@ BOOL gsStringContainsWord(id object, NSString *word) {
 }
 
 void gsWaitForScene(_G573996df *item, NSInteger retries, void (^done)(NSString *error)) {
+    if (!item || gsItemsByBundle[item.bundleId] != item || !GSCanPresentFloatingUI()) {
+        done(@"窗口请求已取消或设备已锁定");
+        return;
+    }
     id scene = [item.handle sceneIfExists];
     if (scene) {
         item.scene = scene;
@@ -271,6 +275,7 @@ UIView *gsMakeSceneView(_G573996df *item) {
 void gsTouchDownItem(_G573996df *item) {
     if (item) {
         gsRaiseItem(item);
+        GSKeyboardDidTouchItem(item);
     }
 }
 
@@ -299,6 +304,10 @@ void gsToggleControls(_G573996df *item) {
 void gsLongPressDrag(_G573996df *item, UIGestureRecognizer *gesture) {
     if (!item) {
         return;
+    }
+    if (gsPrefFloatOnly) {
+        if (gesture.state == UIGestureRecognizerStateEnded) GSSaveFloatLayout(item);
+        return; // Ordinary pan remains responsible for movement; no split preview or hot zone.
     }
     CGPoint location = [gesture locationInView:gesture.view];
     CGPoint fixed = [gesture.view convertPoint:location
@@ -469,6 +478,7 @@ void gsLongPressDrag(_G573996df *item, UIGestureRecognizer *gesture) {
 
 
 void gsSplitButtonTapped(NSString *bundleId) {
+    if (gsPrefFloatOnly) return;
     _G573996df *item = gsItemsByBundle[bundleId];
     if (!item.window) {
         return;
@@ -588,6 +598,7 @@ void gsDragItem(_G573996df *item, NSString *bundleId, CGPoint *startPoint,
     } else if (item.lift != 0) {
         gsAnimateItem(item, item.wantScale, item.spot, 0, 0.25, nil);
     }
+    if (gesture.state == UIGestureRecognizerStateEnded && !item.minimized) GSSaveFloatLayout(item);
 }
 
 CGPoint gsGestureStartPoint(UIGestureRecognizer *gesture, _G573996df *item) {
@@ -723,6 +734,7 @@ void gsResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, BOOL *small,
     }
     if (!minimize || gsItemIsLocked(item)) {
         gsSetLook(1.0, item.lookAnchor.x, item.lookAnchor.y, item, YES);
+        if (gesture.state == UIGestureRecognizerStateEnded) GSSaveFloatLayout(item);
         return;
     }
     if (!*small) {
@@ -817,6 +829,7 @@ void gsPinchItem(_G573996df *item, NSString *bundleId, double *startScale,
                 item.wantScale = *startScale;
             }
         }
+        if (ended && !item.minimized) GSSaveFloatLayout(item);
         return;
     }
     gsStopThrowing(item, NO);
@@ -1101,6 +1114,7 @@ static BOOL gsSceneHasContent(_G573996df *item) {
 }
 
 void gsOpenSplitPair(_G1027eee4 *pair) {
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) return;
     [gsSplitGroups removeObject:pair];
     gsOpeningSplitPair = YES;
     gsResetSplitHostLaunchRetries();

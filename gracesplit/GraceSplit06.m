@@ -651,6 +651,10 @@ void gsSplitMenuSearchTick(__weak _G573996df *item, NSTimer *timer) {
 }
 
 void gsLaunchSplitPartner(NSString *bundleId, void (^completion)(NSString *)) {
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) {
+        if (completion) completion(@"当前无法使用分屏");
+        return;
+    }
     if (gsSplitLaunching == nil) {
         gsSplitLaunching = [NSMutableSet set];
     }
@@ -812,6 +816,10 @@ void gsUpdateStatusBarVisibility(BOOL force) {
 }
 
 NSString *gsStartSplit(NSString *top, NSString *bottom) {
+    if (!GSCanPresentFloatingUI()) return @"当前无法显示分屏";
+    if (gsPrefFloatOnly) {
+        return @"当前为仅自由浮窗模式";
+    }
     _G573996df *topItem = gsItemsByBundle[top];
     _G573996df *bottomItem = gsItemsByBundle[bottom];
     if (topItem.window == nil || bottomItem.window == nil || topItem == bottomItem) {
@@ -860,6 +868,8 @@ NSString *gsStartSplit(NSString *top, NSString *bottom) {
     gsOrientation = orientation;
     NSInteger role = 1;
     for (_G573996df *item in @[topItem, bottomItem]) {
+        // Return a borrowed keyboard view before the split path captures this scene.
+        GSKeyboardWillRemoveItem(item);
         if (item.minimized) {
             item.minimized = NO;
             item.window.transform = CGAffineTransformIdentity;

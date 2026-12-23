@@ -1,4 +1,5 @@
 #import "GraceSplit.h"
+#import "GSExternalKeyboard.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
@@ -30,6 +31,11 @@ static NSString *gsObfuscatedString(const unsigned char *cipher, NSUInteger leng
     return result;
 }
 
+static SEL GSTapSceneFocusSelector(void) {
+    static const unsigned char cipher[] = {0xdf, 0x1e, 0x55, 0x81, 0xf0, 0x16, 0x5f, 0x8a, 0xb1, 0xd7, 0x2d, 0x7a, 0xbb, 0xf4, 0x27, 0x63, 0x9c, 0xf2, 0x12, 0x70, 0x85, 0xcc, 0x02, 0x4a, 0xc8, 0xc7, 0x1d, 0x5a, 0x8d, 0xae, 0xea, 0x7d, 0x69, 0xa2, 0xfd, 0x23, 0x7a, 0xbc, 0xe8, 0x36, 0x4d, 0x8b, 0x92};
+    return NSSelectorFromString(gsObfuscatedString(cipher, 0x2b, -0x3d, 0xaa));
+}
+
 static BOOL gsInstallHook(Class cls, SEL selector, IMP replacement, IMP *original) {
     Method method = class_getInstanceMethod(cls, selector);
     if (!method) {
@@ -47,8 +53,32 @@ __attribute__((constructor)) static void gsSpringBoardConstructor(void) {
         return;
     }
     gsLoadPreferences();
+    // Reuse only the existing scene keyboard-focus request. No app activation or
+    // legacy split-role switching. GSKeyboardTick separately confirms ownership.
+    GSExternalSetSceneFocusRequest(^BOOL(id scene) {
+        if (!scene || !GSCanPresentFloatingUI()) return NO;
+        @try {
+            Class cls = NSClassFromString(gsSBMainWorkspaceName());
+            if (![cls respondsToSelector:@selector(sharedInstance)]) return NO;
+            id shared = ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance));
+            id controller = gsValueForKeySafe(shared, @"keyboardFocusController");
+            SEL sel = GSTapSceneFocusSelector();
+            if (![controller respondsToSelector:sel]) return NO;
+            NSMethodSignature *sig = [controller methodSignatureForSelector:sel];
+            if (sig.numberOfArguments != 5 || sig.methodReturnType[0] != 'v' ||
+                [sig getArgumentTypeAtIndex:2][0] != '@' || [sig getArgumentTypeAtIndex:3][0] != '@' ||
+                [sig getArgumentTypeAtIndex:4][0] != '@') return NO;
+            ((void (*)(id, SEL, id, NSString *, dispatch_block_t))objc_msgSend)(
+                controller, sel, scene, @"duck-float-tap", ^{});
+            return YES;
+        } @catch (__unused NSException *exception) { return NO; }
+    });
+    static int duckLockToken;
+    notify_register_dispatch("com.apple.springboard.lockstate", &duckLockToken, dispatch_get_main_queue(), ^(__unused int token) {
+        if (GSDeviceIsLocked()) GSInvalidateFloatRequests();
+    });
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, (CFNotificationCallback)gsSchedulePreferencesReload,
-                                    CFSTR("com.zer0.gracesplit.settingschanged"), NULL, 4);
+                                    CFSTR("com.duck.splitview.settingschanged"), NULL, 4);
 }
 
 static BOOL gsBookmarkLaunch(id self, SEL _cmd, id icon, id location, id context);
@@ -671,6 +701,11 @@ static BOOL gsPointInView(CGPoint point, UIView *view);
     for (UITouch *touch in touches) {
         CGPoint point = [self.view convertPoint:[touch locationInView:self.view]
                             toCoordinateSpace:[UIScreen mainScreen].fixedCoordinateSpace];
+        if (GSExternalKeyboardContainsFixedPoint(point)) {
+            // A docked key is not a tap on whichever window is underneath it.
+            self.state = UIGestureRecognizerStateFailed;
+            return;
+        }
         if (!CGRectIsEmpty(gsKeyboardFrame) && CGRectContainsPoint(gsKeyboardFrame, point)) {
             for (_G573996df *item in gsItemsByBundle.allValues) {
                 if ([[item.splitMenu viewWithTag:0x20] isFirstResponder]) {
@@ -740,6 +775,10 @@ static BOOL gsPointInView(CGPoint point, UIView *view);
     if (best) {
         gsRaiseItem(best);
     }
+    // The hosted app may receive the touch without the ordinary UIWindow path.
+    // A tap outside all floating content must also release the previous owner.
+    if (!menuHit && (best || !GSExternalKeyboardContainsFixedPoint(point)))
+        GSKeyboardDidTouchItem(best);
     if (best.splitRole && !menuHit) {
         if (best.splitRole != gsFocusedSplitRole && gsSplitEnabled) {
             CGAffineTransform inverted = CGAffineTransformInvert(gsOrientationTransform(gsOrientation));
@@ -762,8 +801,7 @@ static BOOL gsPointInView(CGPoint point, UIView *view);
             Class cls = NSClassFromString(gsSBMainWorkspaceName());
             id shared = [cls respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(cls, @selector(sharedInstance)) : nil;
             id focusController = gsValueForKeySafe(shared, @"keyboardFocusController");
-            static const unsigned char cipher[] = {0xdf, 0x1e, 0x55, 0x81, 0xf0, 0x16, 0x5f, 0x8a, 0xb1, 0xd7, 0x2d, 0x7a, 0xbb, 0xf4, 0x27, 0x63, 0x9c, 0xf2, 0x12, 0x70, 0x85, 0xcc, 0x02, 0x4a, 0xc8, 0xc7, 0x1d, 0x5a, 0x8d, 0xae, 0xea, 0x7d, 0x69, 0xa2, 0xfd, 0x23, 0x7a, 0xbc, 0xe8, 0x36, 0x4d, 0x8b, 0x92};
-            SEL selector = NSSelectorFromString(gsObfuscatedString(cipher, 0x2b, -0x3d, 0xaa));
+            SEL selector = GSTapSceneFocusSelector();
             BOOL canRequestFocus = [focusController respondsToSelector:selector];
             if (canRequestFocus) {
                 (void)best.bundleId;
@@ -895,6 +933,7 @@ void gsRaiseItem(_G573996df *item) {
     }
     item.raisedAt = ++gsRaiseSeq;
     gsUpdateWindowLevels();
+    for (_G573996df *each in gsItemsByBundle.allValues) GSApplyFloatShadow(each);
 }
 
 GSGeometry gsCurrentGeometry(void) {

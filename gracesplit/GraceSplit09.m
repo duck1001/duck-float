@@ -62,56 +62,81 @@ void gsSplitSwitchCompletion(NSString *from, NSString *to, BOOL swap, BOOL close
     }
 }
 
+// Maintain the old callback ABI for drag/drop and card actions. New callers
+// (including notification delivery) must receive the actual result.
 void gsSwitchSplitTo(NSString *from, NSString *to, BOOL flag, void (^done)(void)) {
-    _G573996df *fromItem = gsItemsByBundle[from];
-    if (!fromItem.window || [from isEqualToString:to]) {
-        if (done) {
-            done();
-        }
-        return;
-    }
-    if (gsSplitTopBundleId) {
-        gsTeardownSplitKeeping([NSSet setWithObjects:from, nil]);
-    }
-    CGSize screen = gsFixedSize();
-    gsSplitLaunchActive = YES;
-    if (!gsSplitLaunching) {
-        gsSplitLaunching = [NSMutableSet set];
-    }
-    _G573996df *toItem = gsItemsByBundle[to];
-    if (!toItem.window) {
-        [gsSplitLaunching addObject:to];
-    }
-    gsOpenFloatWindow(CGPointMake(screen.width * 0.5, screen.height * 0.5), to, ^(id error) {
-        [gsSplitLaunching removeObject:to];
-        gsSplitLaunchActive = NO;
-        if (!error) {
-            _G573996df *item = gsItemsByBundle[to];
-            item.window.hidden = YES;
-            BOOL islandShown = gsSplitCardSwitching;
-            if (islandShown) {
-                gsSplitStarting = YES;
-            }
-            id pair = flag ? gsCreateSplitPair(from, to) : gsCreateSplitPair(to, from);
-            if (islandShown) {
-                gsSplitStarting = NO;
-            }
-            if (pair) {
-                gsShowToast(pair, 0, 2);
-            }
-            if (done) {
-                done();
-            }
-        } else {
-            gsShowToast(error, 0, 2);
-            if (done) {
-                done();
-            }
-        }
+    GSSwitchSplitWithResult(from, to, flag, ^(NSString *error) {
+        if (error.length && GSCanPresentFloatingUI() && !gsPrefFloatOnly) gsShowToast(error, 0, 2);
+        if (done) done();
     });
 }
 
+static void GSRecoverUnpairedWindow(_G573996df *item) {
+    if (!item.window || item.minimized || item.splitRole || gsItemsByBundle[item.bundleId] != item) return;
+    if (!GSCanPresentFloatingUI()) {
+        if (item.window.hidden || item.window.alpha < .01) gsCloseItem(item, YES);
+        return;
+    }
+    if (item.window.hidden || item.window.alpha < .01) {
+        item.window.transform = CGAffineTransformIdentity;
+        item.window.hidden = NO;
+        item.window.alpha = 1;
+        gsLayoutFloatWindow(item);
+    }
+}
+
+void GSSwitchSplitWithResult(NSString *from, NSString *to, BOOL flag, void (^done)(NSString *)) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ GSSwitchSplitWithResult(from, to, flag, done); });
+        return;
+    }
+    _G573996df *fromItem = from.length ? gsItemsByBundle[from] : nil;
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI() || !fromItem.window ||
+        !to.length || [from isEqualToString:to]) {
+        if (done) done(@"当前无法创建上下分屏");
+        return;
+    }
+    if (gsSplitTopBundleId) gsTeardownSplitKeeping([NSSet setWithObjects:from, to, nil]);
+    _G573996df *existing = gsItemsByBundle[to];
+    BOOL ownsHiddenLaunch = !existing && ![gsSplitLaunching containsObject:to];
+    void (^commit)(NSString *) = ^(NSString *error) {
+        if (ownsHiddenLaunch) [gsSplitLaunching removeObject:to];
+        _G573996df *partner = error ? nil : gsItemsByBundle[to];
+        NSString *result = error;
+        if (!result && (gsPrefFloatOnly || !GSCanPresentFloatingUI() ||
+            gsItemsByBundle[from] != fromItem || !partner.window ||
+            (existing && partner != existing) || gsSplitTopBundleId)) {
+            result = @"窗口或模式已改变，已取消分屏";
+        }
+        if (!result) {
+            BOOL wasStarting = gsSplitStarting;
+            if (gsSplitCardSwitching) gsSplitStarting = YES;
+            @try {
+                result = flag ? gsCreateSplitPair(from, to) : gsCreateSplitPair(to, from);
+            } @finally { gsSplitStarting = wasStarting; }
+        }
+        if (result) {
+            GSRecoverUnpairedWindow(fromItem);
+            if (partner && ownsHiddenLaunch && gsAppIsForeground(to)) gsCloseItem(partner, NO);
+            else GSRecoverUnpairedWindow(partner);
+        }
+        if (done) done(result);
+    };
+    if (existing.window && !existing.duckOpenCallbacks) { commit(nil); return; }
+    if (ownsHiddenLaunch) {
+        if (!gsSplitLaunching) gsSplitLaunching = [NSMutableSet set];
+        [gsSplitLaunching addObject:to];
+    }
+    CGSize screen = gsFixedSize();
+    BOOL previous = gsSplitLaunchActive;
+    gsSplitLaunchActive = YES;
+    @try {
+        gsOpenFloatWindow(CGPointMake(screen.width * 0.5, screen.height * 0.5), to, commit);
+    } @finally { gsSplitLaunchActive = previous; }
+}
+
 id gsCreateSplitPair(NSString *top, NSString *bottom) {
+    if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) return @"当前无法创建上下分屏";
     if (gsSplitTopBundleId) {
         gsSaveAndTeardownSplit();
     }
@@ -476,6 +501,13 @@ void gsUpdateCardMenu(id container) {
         menu = nil;
     }
     menu.groupKey = groupKey;
+    if (groupKey && gsPrefFloatOnly) {
+        menu.hidden = YES;
+        return;
+    }
+    if (menu.row && !menu.group && menu.row.arrangedSubviews.count != (gsPrefFloatOnly ? 2U : 3U)) {
+        gsRebuildCardMenuRow(menu);
+    }
     if (gsPrefEnabled && gsPrefCardMenu) {
         if ((groupKey || mode) &&
             [pageView isKindOfClass:[UIView class]] && pageView.window) {
@@ -929,12 +961,14 @@ void gsRebuildCardMenuRow(_G4ebd6f28 *menu) {
                 @"plus", @"存到主屏幕", actions[2]),
         ];
     }
+    NSUInteger visibleCount = (!menu.group && gsPrefFloatOnly) ? 2 : buttons.count;
+    if (visibleCount < buttons.count) buttons = [buttons subarrayWithRange:NSMakeRange(0, visibleCount)];
     CGFloat spacing = round(size / 3.0);
     CGFloat buttonSize = round(size * 1.45);
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
     row.spacing = spacing;
     row.distribution = UIStackViewDistributionFillEqually;
-    CGFloat width = spacing + spacing + buttonSize * 3.0;
+    CGFloat width = spacing * (visibleCount - 1) + buttonSize * visibleCount;
     row.frame = CGRectMake(0, 0, width, buttonSize);
     row.hidden = !wasVisible;
     row.alpha = wasVisible ? 1.0 : 0;
@@ -985,13 +1019,9 @@ NSInteger gsCardMenuHitIndex(_G4ebd6f28 *menu, CGPoint point) {
     if (!menu.row.hidden && menu.row.alpha > 0.5) {
         CGRect hit = CGRectInset(menu.row.frame, -6, -10);
         if (CGRectContainsPoint(hit, point)) {
-            NSInteger index = (NSInteger)((point.x - hit.origin.x) / (hit.size.width / 3.0));
-            if (index < 0) {
-                index = 0;
-            }
-            if (index > 2) {
-                index = 2;
-            }
+            NSInteger count = MAX((NSInteger)menu.row.arrangedSubviews.count, 1);
+            NSInteger index = (NSInteger)((point.x - hit.origin.x) / (hit.size.width / count));
+            index = MIN(MAX(index, 0), count - 1);
             return index + 1;
         }
     }
@@ -1007,6 +1037,7 @@ void gsCardMenuFireBlock(_G4ebd6f28 *menu, NSInteger index) {
 }
 
 void gsCardMenuFire(_G4ebd6f28 *menu, NSInteger index) {
+    if (!menu.group && gsPrefFloatOnly && index == 3) return;
     if (index == 0) {
         id container = menu.container;
         id layout = gsValueForKeySafe(container, @"appLayout");

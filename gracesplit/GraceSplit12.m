@@ -33,6 +33,7 @@ static NSString *gsDecodeString12(const unsigned char *cipher, NSUInteger length
 }
 
 void gsRevealFloatWindow(double x, double y, NSString *bundleId, NSInteger retries) {
+    if (!GSCanPresentFloatingUI()) { gsDismissSnapshot(YES); return; }
     if (retries < 1 || !gsAppIsForeground(bundleId)) {
         _G573996df *item = gsItemsByBundle[bundleId];
         if (!item) {
@@ -361,6 +362,12 @@ void gsCleanStaleSplitClips(void) {
 }
 
 void gsCheckPendingSwap(void) {
+    if (gsPrefFloatOnly || !gsPrefEnabled || !gsPrefBannerPair || GSDeviceIsLocked()) {
+        gsBannerPendingItem = nil;
+        [gsBannerTimer invalidate];
+        gsBannerTimer = nil;
+        return;
+    }
     NSString *pending = gsBannerPendingItem;
     if (!pending || CACurrentMediaTime() - gsSwapWatchStartedAt > 5.0) {
         gsBannerPendingItem = nil;
@@ -511,10 +518,11 @@ id gsShortcutItemsHook(id self, SEL _cmd) {
     }
     NSMutableArray *items = [result isKindOfClass:[NSArray class]] ? [result mutableCopy] : [NSMutableArray array];
     NSArray *definitions = [NSArray arrayWithObjects:(id[]){
-        [NSArray arrayWithObjects:(id[]){@"com.zer0.gracesplit.icon.float", @"浮窗打开", @"pip"} count:3],
-        [NSArray arrayWithObjects:(id[]){@"com.zer0.gracesplit.icon.split", @"分屏打开", @"rectangle.split.2x1"} count:3],
+        [NSArray arrayWithObjects:(id[]){@"com.duck.splitview.icon.float", @"浮窗打开", @"pip"} count:3],
+        [NSArray arrayWithObjects:(id[]){@"com.duck.splitview.icon.split", @"分屏打开", @"rectangle.split.2x1"} count:3],
     } count:2];
     for (NSArray *definition in definitions) {
+        if (gsPrefFloatOnly && [definition[0] isEqual:@"com.duck.splitview.icon.split"]) continue;
         id item = [itemClass new];
         SEL setTypeSelector = NSSelectorFromString(gsSetTypeSelectorName());
         if ([item respondsToSelector:setTypeSelector]) {
@@ -543,16 +551,20 @@ id gsShortcutItemsHook(id self, SEL _cmd) {
 }
 
 static void gsHandleIconActionAtPoint(double x, double y, NSString *bundleId, NSInteger mode) {
-    if (bundleId.length) {
-        gsOpenAppAtPoint(CGPointMake(x, y), bundleId, 20, mode == 2, mode == 1);
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ gsHandleIconActionAtPoint(x, y, bundleId, mode); });
+        return;
+    }
+    if (bundleId.length && GSCanPresentFloatingUI()) {
+        gsOpenAppAtPoint(CGPointMake(x, y), bundleId, 20, mode == 2, mode == 1 && !gsPrefFloatOnly);
     }
 }
 
 void gsShortcutLaunchHook(id self, SEL _cmd, id item, id bundleId, UIView *view) {
     SEL typeSelector = NSSelectorFromString(gsTypeSelectorName());
     id type = [item respondsToSelector:typeSelector] ? ((id (*)(id, SEL))objc_msgSend)(item, typeSelector) : nil;
-    BOOL isFloat = [type isEqual:@"com.zer0.gracesplit.icon.float"];
-    BOOL isSplit = [type isEqual:@"com.zer0.gracesplit.icon.split"];
+    BOOL isFloat = [type isEqual:@"com.duck.splitview.icon.float"];
+    BOOL isSplit = [type isEqual:@"com.duck.splitview.icon.split"];
     if (!isFloat && !isSplit) {
         ((void (*)(id, SEL, id, id, id))gsOrigShortcutLaunch)(self, _cmd, item, bundleId, view);
         return;
@@ -599,8 +611,8 @@ static GSIconActionHandler gsIconActionHandler(NSInteger mode) {
         if ([pointValue isKindOfClass:[NSValue class]]) {
             point = [pointValue CGPointValue];
         }
-        if (mode >= 0) {
-            gsHandleIconActionAtPoint(point.x, point.y, bundleId, mode);
+        if (mode >= 0 || gsPrefFloatOnly) {
+            gsHandleIconActionAtPoint(point.x, point.y, bundleId, gsPrefFloatOnly ? 0 : mode);
             return YES;
         }
         gsDismissIconAskWindow();
@@ -615,7 +627,7 @@ static GSIconActionHandler gsIconActionHandler(NSInteger mode) {
         };
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:tapTarget action:@selector(fire:)];
         [window addGestureRecognizer:tap];
-        objc_setAssociatedObject(window, @"com.zer0.gracesplit.icon.float", tapTarget, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(window, @"com.duck.splitview.icon.float", tapTarget, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         NSMutableArray *targets = [NSMutableArray array];
         NSArray *definitions = @[
             @[[UIColor colorWithRed:1.0 green:0.74 blue:0.18 alpha:1.0], @"minus", @"收起", @2],
@@ -638,7 +650,7 @@ static GSIconActionHandler gsIconActionHandler(NSInteger mode) {
             [button.heightAnchor constraintEqualToConstant:58].active = YES;
             [stack addArrangedSubview:button];
         }
-        objc_setAssociatedObject(stack, @"com.zer0.gracesplit.icon.split", targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(stack, @"com.duck.splitview.icon.split", targets, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIVisualEffectView *bubble = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:(UIBlurEffectStyle)8]];
         bubble.layer.cornerRadius = 35;
         bubble.clipsToBounds = YES;
@@ -685,9 +697,17 @@ void gsRegisterIconActions(void) {
     if (!registerAction) {
         return;
     }
-    registerAction(@"com.zer0.gracesplit.float", @"浮窗打开", @"优雅分屏", @"pip", gsIconActionHandler(0));
-    registerAction(@"com.zer0.gracesplit.split", @"分屏打开", @"优雅分屏", @"rectangle.split.2x1", gsIconActionHandler(1));
-    registerAction(@"com.zer0.gracesplit.ask", @"浮窗或分屏（询问）", @"优雅分屏", @"questionmark.circle", gsIconActionHandler(-1));
+    // Register each external action once. A third-party registrar may cache old
+    // entries, so the handler still enforces the live mode at invocation time.
+    static dispatch_once_t floatOnce, splitOnce;
+    dispatch_once(&floatOnce, ^{
+        registerAction(@"com.duck.splitview.float", @"浮窗打开", @"Duck 浮窗", @"pip", gsIconActionHandler(0));
+    });
+    if (gsPrefFloatOnly) return;
+    dispatch_once(&splitOnce, ^{
+        registerAction(@"com.duck.splitview.split", @"分屏打开", @"Duck 浮窗", @"rectangle.split.2x1", gsIconActionHandler(1));
+        registerAction(@"com.duck.splitview.ask", @"浮窗或分屏（询问）", @"Duck 浮窗", @"questionmark.circle", gsIconActionHandler(-1));
+    });
 }
 
 void gsDetectBridgeOnce(void) {

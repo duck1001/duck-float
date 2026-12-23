@@ -29,6 +29,13 @@
 @property (nonatomic, strong) id app;
 @property (nonatomic, strong) id handle;
 @property (nonatomic, copy) NSString * launchError;
+// Main queue, non-nil only for the lifetime of one concrete scene launch.
+@property (nonatomic, strong) NSMutableArray *duckOpenCallbacks;
+// Save the original keyboard host before the legacy split code changes it.
+@property (nonatomic, weak) UIView *duckSplitKeyboardHost;
+@property (nonatomic) CGAffineTransform duckSplitKeyboardTransform;
+@property (nonatomic) CGFloat duckSplitKeyboardAlpha;
+@property (nonatomic, strong) CALayer *duckSplitKeyboardMask;
 @property (nonatomic, strong) id scene;
 @property (nonatomic, strong) UIView * sceneView;
 @property (nonatomic, strong) UIWindow * window;
@@ -1070,3 +1077,5 @@ extern dispatch_source_t gsLocalServerSource;
 extern IMP gsOrigShortcutItems;
 extern IMP gsOrigShortcutLaunch;
 extern mach_port_t gsMainThreadPort;
+
+#import "GSFloatFeatures.h"

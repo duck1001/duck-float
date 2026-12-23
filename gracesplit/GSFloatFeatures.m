@@ -1,0 +1,337 @@
+#import "GraceSplit.h"
+#import "GSFloatFeatures.h"
+#import <CoreFoundation/CoreFoundation.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+BOOL gsPrefFloatOnly = YES;
+static NSString *const GSDomain = @"com.duck.splitview";
+static NSDictionary *GSFeaturePrefs;
+static NSMutableDictionary *GSLayoutStore;
+static NSMutableDictionary<NSString *, NSMutableArray *> *GSOpenRequests;
+static NSMutableArray<NSString *> *GSHiddenGroup;
+static NSString *GSLastFloat;
+static char GSLayoutAppliedKey;
+
+static id GSPref(NSString *key, id fallback) {
+    id value = GSFeaturePrefs[key];
+    return value ?: fallback;
+}
+static double GSNumber(NSString *key, double fallback, double minimum, double maximum) {
+    id value = GSPref(key, @(fallback));
+    double number = [value respondsToSelector:@selector(doubleValue)] ? [value doubleValue] : fallback;
+    return GSFiniteClamp(number, fallback, minimum, maximum);
+}
+static UIColor *GSColor(NSString *text, UIColor *fallback) {
+    if (![text isKindOfClass:NSString.class]) return fallback;
+    NSString *hex = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([hex hasPrefix:@"#"]) hex = [hex substringFromIndex:1];
+    if (hex.length != 6) return fallback;
+    unsigned int rgb = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:hex];
+    if (![scanner scanHexInt:&rgb] || !scanner.isAtEnd) return fallback;
+    return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
+                          green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
+}
+void GSReloadFeaturePreferences(void) {
+    CFStringRef domain = (__bridge CFStringRef)GSDomain;
+    CFPreferencesAppSynchronize(domain);
+    CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    GSFeaturePrefs = CFBridgingRelease(values) ?: @{};
+    gsPrefFloatOnly = [GSPref(@"floatOnly", @YES) boolValue];
+    id store = GSFeaturePrefs[@"floatLayouts"];
+    GSLayoutStore = [store isKindOfClass:NSDictionary.class] ? [store mutableCopy] : [NSMutableDictionary dictionary];
+}
+BOOL GSDeviceIsLocked(void) {
+    // Fail closed on unsupported systems. Never infer unlock from a hosted scene or bridge state.
+    Class cls = NSClassFromString(@"SBLockScreenManager");
+    SEL shared = NSSelectorFromString(@"sharedInstance");
+    id manager = [cls respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(cls, shared) : nil;
+    BOOL known = NO;
+    for (NSString *name in @[@"isUILocked", @"isPasscodeLocked"]) {
+        SEL selector = NSSelectorFromString(name);
+        if ([manager respondsToSelector:selector]) {
+            known = YES;
+            if (((BOOL (*)(id, SEL))objc_msgSend)(manager, selector)) return YES;
+        }
+    }
+    return !known;
+}
+BOOL GSCanPresentFloatingUI(void) {
+    return NSThread.isMainThread && gsPrefEnabled && !GSDeviceIsLocked();
+}
+
+void GSApplyPreviewShadow(UIView *view, CGRect contentRect, CGFloat cornerRadius, BOOL shelf) {
+    if (!view || CGRectIsEmpty(contentRect) || !isfinite(contentRect.size.width) || !isfinite(contentRect.size.height)) return;
+    BOOL dark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL separate = dark && [GSPref(@"shadowDarkSeparate", @NO) boolValue];
+    double opacity = GSNumber(separate ? @"shadowDarkOpacity" : @"shadowOpacity", 0.35, 0, 1);
+    UIColor *color = GSColor(GSPref(separate ? @"shadowDarkColor" : @"shadowColor", @"#000000"), UIColor.blackColor);
+    double spread = GSNumber(@"shadowSpread", 0, -8, 24);
+    double factor = shelf ? 0.5 : 1;
+    CGRect pathRect = CGRectInset(contentRect, -spread * factor, -spread * factor);
+    if (CGRectIsEmpty(pathRect)) pathRect = CGRectInset(contentRect, contentRect.size.width * .49, contentRect.size.height * .49);
+    double radius = GSShadowExpandedRadius(cornerRadius, spread * factor, pathRect.size.width, pathRect.size.height);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    view.layer.shadowColor = color.CGColor;
+    view.layer.shadowRadius = GSNumber(@"shadowBlur", 14, 0, 40) * factor;
+    view.layer.shadowOffset = CGSizeMake(GSNumber(@"shadowOffsetX", 0, -30, 30) * factor,
+                                        GSNumber(@"shadowOffsetY", 6, -30, 30) * factor);
+    view.layer.shadowOpacity = [GSPref(@"shadowEnabled", @YES) boolValue] &&
+        (!shelf || [GSPref(@"shelfShadowEnabled", @YES) boolValue]) ? opacity : 0;
+    view.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:pathRect cornerRadius:radius].CGPath;
+    [CATransaction commit];
+}
+void GSApplyFloatShadow(_G573996df *item) {
+    if (!item.window || !item.clip) return;
+    if (item.splitRole) { item.window.layer.shadowOpacity = 0; return; }
+    CGRect rect = [item.clip convertRect:item.clip.bounds toView:item.window];
+    GSApplyPreviewShadow(item.window, rect, item.clip.layer.cornerRadius, NO);
+    if (item.raisedAt != gsRaiseSeq) item.window.layer.shadowOpacity *= GSNumber(@"shadowInactiveFactor", 1, 0, 1);
+}
+
+static NSString *GSLayoutKey(_G573996df *item) {
+    // Host direction, not the App's forced content direction, defines the placement space.
+    NSInteger orientation = item.hostSeen;
+    if (orientation < 1 || orientation > 4) orientation = gsCurrentGeometry().orientation;
+    return (orientation == 3 || orientation == 4) ? @"landscape" : @"portrait";
+}
+void GSRestoreFloatLayout(_G573996df *item) {
+    if (!item.bundleId.length || item.splitRole || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
+    NSString *key = GSLayoutKey(item);
+    if ([objc_getAssociatedObject(item, &GSLayoutAppliedKey) isEqual:key]) return;
+    NSDictionary *app = GSLayoutStore[item.bundleId];
+    id layout = [app isKindOfClass:NSDictionary.class] ? app[key] : nil;
+    if ([layout isKindOfClass:NSDictionary.class] &&
+        [layout[@"x"] isKindOfClass:NSNumber.class] && [layout[@"y"] isKindOfClass:NSNumber.class] &&
+        [layout[@"scale"] isKindOfClass:NSNumber.class]) {
+        item.spot = CGPointMake(GSFiniteClamp([layout[@"x"] doubleValue], .5, 0, 1),
+                                GSFiniteClamp([layout[@"y"] doubleValue], .5, 0, 1));
+        item.wantScale = GSFiniteClamp([layout[@"scale"] doubleValue], gsPrefFloatScale, .25, .7);
+    }
+    objc_setAssociatedObject(item, &GSLayoutAppliedKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+void GSSaveFloatLayout(_G573996df *item) {
+    if (!item.bundleId.length || !item.window || item.splitRole || item.minimized || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
+    if (!GSLayoutStore) GSLayoutStore = [NSMutableDictionary dictionary];
+    id previous = GSLayoutStore[item.bundleId];
+    NSMutableDictionary *app = [previous isKindOfClass:NSDictionary.class] ? [previous mutableCopy] : [NSMutableDictionary dictionary];
+    app[GSLayoutKey(item)] = @{@"x": @(GSFiniteClamp(item.spot.x,.5,0,1)), @"y": @(GSFiniteClamp(item.spot.y,.5,0,1)),
+                              @"scale": @(GSFiniteClamp(item.wantScale,gsPrefFloatScale,.25,.7))};
+    GSLayoutStore[item.bundleId] = app;
+    CFPreferencesSetAppValue(CFSTR("floatLayouts"), (__bridge CFDictionaryRef)GSLayoutStore, (__bridge CFStringRef)GSDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)GSDomain);
+}
+
+void GSResolveFloatLaunch(_G573996df *item, NSString *error) {
+    NSArray *callbacks = [item.duckOpenCallbacks copy];
+    item.duckOpenCallbacks = nil; // Detach first: a completion may immediately open a new scene.
+    for (void (^callback)(NSString *) in callbacks) {
+        NSString *result = error;
+        if (!result && (!GSCanPresentFloatingUI() || !item.window ||
+                        gsItemsByBundle[item.bundleId] != item)) result = @"浮窗已关闭或设备已锁定";
+        callback(result);
+    }
+}
+
+void GSInvalidateFloatRequests(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ GSInvalidateFloatRequests(); }); return; }
+    NSString *reason = @"窗口请求已取消或设备已锁定";
+    NSDictionary *groups = [GSOpenRequests copy];
+    [GSOpenRequests removeAllObjects];
+    for (_G573996df *item in [gsItemsByBundle.allValues copy]) {
+        if (item.window || !item.duckOpenCallbacks || gsItemsByBundle[item.bundleId] != item) continue;
+        if (item.scene) gsCloseItem(item, YES);
+        else [gsItemsByBundle removeObjectForKey:item.bundleId];
+        GSResolveFloatLaunch(item, reason);
+    }
+    for (NSArray *batch in groups.allValues) {
+        for (void (^callback)(NSString *) in batch) callback(reason);
+    }
+    GSArcDismiss();
+    GSKeyboardTick();
+}
+
+static void GSFinishOpen(NSString *bundleId, NSMutableArray *batch, NSString *error) {
+    // Identity, not just bundle ID: a late completion cannot consume a later request.
+    if (!batch || GSOpenRequests[bundleId] != batch) return;
+    NSArray *callbacks = [batch copy];
+    [GSOpenRequests removeObjectForKey:bundleId];
+    if (!error) GSLastFloat = [bundleId copy];
+    for (void (^callback)(NSString *) in callbacks) callback(error);
+}
+static void GSOpenAttempt(NSString *bundleId, CGPoint point, NSInteger remaining, NSMutableArray *batch) {
+    if (GSOpenRequests[bundleId] != batch) return;
+    if (!GSCanPresentFloatingUI()) { GSFinishOpen(bundleId, batch, @"当前无法显示浮窗，请先解锁并启用 Duck 浮窗"); return; }
+    _G573996df *item = gsItemsByBundle[bundleId];
+    if (!item && gsAppIsForeground(bundleId)) {
+        if (remaining <= 0) { GSFinishOpen(bundleId, batch, @"App 尚未完成前后台切换，请稍后重试"); return; }
+        if (remaining == 24 || remaining == 12) gsScheduleHomePress();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            GSOpenAttempt(bundleId, point, remaining - 1, batch);
+        });
+        return;
+    }
+    if (item.window && !item.duckOpenCallbacks) {
+        if (item.splitAway) { GSFinishOpen(bundleId, batch, @"该 App 暂时不可用"); return; }
+        if (item.splitRole) gsTeardownSplit(NO);
+        if (item.splitAway || gsItemsByBundle[bundleId] != item) {
+            GSFinishOpen(bundleId, batch, @"该 App 正在切换窗口，请稍后重试"); return;
+        }
+        if (item.minimized) gsSetMinimized(bundleId, NO, nil, nil);
+        gsRaiseItem(item);
+        item.window.alpha = 1;
+        item.window.hidden = NO;
+        GSFinishOpen(bundleId, batch, nil);
+        return;
+    }
+    gsOpenFloatWindow(point, bundleId, ^(NSString *error) {
+        if (error || GSOpenRequests[bundleId] != batch) { GSFinishOpen(bundleId, batch, error); return; }
+        _G573996df *opened = gsItemsByBundle[bundleId];
+        if (!opened.window || opened.splitAway || !GSCanPresentFloatingUI()) {
+            GSFinishOpen(bundleId, batch, @"目标窗口当前不可用"); return;
+        }
+        // A legacy launch may have temporarily hidden a newly built view for
+        // its transition. Do not report an invisible window as a successful open.
+        if (opened.window.hidden && !opened.splitRole && !opened.minimized) {
+            if ([gsSplitCardBundleId isEqualToString:bundleId] || gsAppIsForeground(bundleId)) {
+                GSFinishOpen(bundleId, batch, @"该 App 正在切换模式，请稍后重试"); return;
+            }
+            opened.window.alpha = 1;
+            opened.window.hidden = NO;
+        }
+        GSFinishOpen(bundleId, batch, nil);
+    });
+}
+
+static _G573996df *GSLatestItem(BOOL includeMinimized) {
+    _G573996df *best = nil;
+    for (_G573996df *item in gsItemsByBundle.allValues) {
+        if (!item.window || item.splitRole || item.splitAway || item.duckOpenCallbacks ||
+            (!includeMinimized && (item.minimized || item.window.hidden))) continue;
+        if (!best || best.raisedAt < item.raisedAt) best = item;
+    }
+    return best;
+}
+void GSPerformAction(NSString *action, NSString *bundleId, CGPoint point, void (^completion)(NSString *)) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ GSPerformAction(action, bundleId, point, completion); });
+        return;
+    }
+    void (^finish)(NSString *) = ^(NSString *error) {
+        if (completion) completion(error);
+        else if (error.length) gsShowToast(error, 0, 3);
+    };
+    if (!GSCanPresentFloatingUI()) { finish(@"请先解锁并启用 Duck 浮窗"); return; }
+    NSString *target = [bundleId isKindOfClass:NSString.class] ? bundleId : nil;
+    if ([target isEqualToString:@"current"]) target = gsForegroundBundleId();
+    if ([target isEqualToString:@"last"]) target = GSLastFloat ?: GSLatestItem(YES).bundleId;
+    if ([action isEqualToString:@"hideAll"]) {
+        NSMutableArray *hidden = GSHiddenGroup ?: [NSMutableArray array];
+        for (_G573996df *item in [gsItemsByBundle.allValues copy]) {
+            if (!item.window || item.splitRole || item.minimized) continue;
+            if (![hidden containsObject:item.bundleId]) [hidden addObject:item.bundleId];
+            gsSetMinimized(item.bundleId, YES, nil, nil);
+        }
+        GSHiddenGroup = hidden;
+        finish(nil); return;
+    }
+    if ([action isEqualToString:@"restoreAll"]) {
+        for (NSString *identifier in [GSHiddenGroup copy]) {
+            _G573996df *item = gsItemsByBundle[identifier];
+            if (item.window && item.minimized) gsSetMinimized(identifier, NO, nil, nil);
+        }
+        GSHiddenGroup = nil;
+        finish(nil); return;
+    }
+    if ([action isEqualToString:@"showShelf"]) {
+        if (!gsMinimizedItems().count) { finish(@"收纳条中还没有窗口"); return; }
+        gsLayoutSidebar(YES);
+        gsSetPanelExpanded(YES);
+        finish(nil); return;
+    }
+    if ([action isEqualToString:@"restoreLast"]) {
+        target = GSLatestItem(YES).bundleId;
+        if (!target.length) { finish(@"还没有可恢复的浮窗"); return; }
+        action = @"present";
+    }
+    if (!target.length) target = ([action isEqualToString:@"present"] || [action isEqualToString:@"split"])
+        ? gsForegroundBundleId() : GSLatestItem(NO).bundleId;
+    if (!target.length || [@[@"com.apple.springboard", @"com.apple.backboardd"] containsObject:target]) {
+        finish(@"没有可用的目标 App"); return;
+    }
+    _G573996df *item = gsItemsByBundle[target];
+    if ([action isEqualToString:@"toggle"]) {
+        if (item.window && !item.minimized) { gsSetMinimized(target, YES, nil, nil); finish(nil); return; }
+        action = @"present";
+    }
+    if ([action isEqualToString:@"minimize"] || [action isEqualToString:@"close"] || [action isEqualToString:@"fullscreen"]) {
+        if (!item.window && ![action isEqualToString:@"fullscreen"]) { finish(@"目标 App 没有浮窗"); return; }
+        if ([action isEqualToString:@"minimize"]) gsSetMinimized(target, YES, nil, nil);
+        else if ([action isEqualToString:@"close"]) gsCloseBundle(target);
+        else if (item.window) gsCloseAndRelaunch(target);
+        else gsOpenApplication(target);
+        finish(nil); return;
+    }
+    if ([action isEqualToString:@"split"] && !gsPrefFloatOnly) {
+        NSString *foreground = gsForegroundBundleId();
+        if (foreground.length && ![foreground isEqualToString:target]) {
+            NSString *partner = [foreground copy];
+            GSPerformAction(@"present", target, point, ^(NSString *error) {
+                if (error) { finish(error); return; }
+                if (!GSCanPresentFloatingUI()) { finish(@"当前无法显示浮窗"); return; }
+                if (gsPrefFloatOnly) { finish(nil); return; } // the requested free window already exists
+                GSSwitchSplitWithResult(target, partner, YES, finish);
+            });
+            return;
+        }
+        action = @"present";
+    } else if ([action isEqualToString:@"split"]) action = @"present";
+    if (![action isEqualToString:@"present"]) { finish(@"不支持的浮窗动作"); return; }
+    if (!isfinite(point.x) || !isfinite(point.y) || CGPointEqualToPoint(point, CGPointZero)) {
+        CGSize size = UIScreen.mainScreen.bounds.size;
+        point = CGPointMake(size.width * .5, size.height * .5);
+    }
+    if (!GSOpenRequests) GSOpenRequests = [NSMutableDictionary dictionary];
+    NSMutableArray *requests = GSOpenRequests[target];
+    if (requests) { [requests addObject:[finish copy]]; return; }
+    GSOpenRequests[target] = [NSMutableArray arrayWithObject:[finish copy]];
+    GSOpenAttempt(target, point, 24, GSOpenRequests[target]);
+}
+
+void GSFeaturePreferencesChanged(void) {
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ GSFeaturePreferencesChanged(); }); return; }
+    if (gsPrefFloatOnly || !gsPrefEnabled) {
+        if (gsSplitTopBundleId) gsTeardownSplit(NO);
+        if (gsIconAskWindow) { gsIconAskWindow.hidden = YES; gsIconAskWindow = nil; }
+        gsClearSplitCard(YES);
+        if (gsSwitcherPanState == 2) { gsSwitcherPanState = 0; gsShowSwitcherHint(nil); }
+        gsHideIslandCard();
+        gsBannerPendingItem = nil;
+        [gsBannerTimer invalidate];
+        gsBannerTimer = nil;
+    }
+    if (!gsPrefEnabled) GSInvalidateFloatRequests();
+    for (_G573996df *item in [gsItemsByBundle.allValues copy]) {
+        [item.controls viewWithTag:0x445350].hidden = gsPrefFloatOnly;
+        for (UIGestureRecognizer *recognizer in [item.grabber.gestureRecognizers copy]) {
+            if (![recognizer.name isEqualToString:@"Duck split drag"]) continue;
+            BOOL wasDragging = recognizer.state == UIGestureRecognizerStateBegan ||
+                               recognizer.state == UIGestureRecognizerStateChanged;
+            recognizer.enabled = !gsPrefFloatOnly;
+            if (gsPrefFloatOnly && wasDragging && !item.minimized) {
+                gsShowCaps(0, nil, NO);
+                item.spot = CGPointMake(gsSavedSpotX, gsSavedSpotY);
+                item.wantScale = gsSavedWantScale;
+                gsLayoutFloatWindow(item);
+                item.window.alpha = 1;
+            }
+        }
+        GSApplyFloatShadow(item);
+    }
+    if (gsPanel.window) gsLayoutSidebar(YES);
+    GSKeyboardPreferencesChanged();
+    GSArcPreferencesChanged();
+    GSNotificationPreferencesChanged();
+}

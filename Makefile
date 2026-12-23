@@ -30,7 +30,7 @@ TWEAK_NAME := gracesplit gracesplit-app
 gracesplit_FILES := $(wildcard gracesplit/*.m)
 gracesplit_CFLAGS := -fobjc-arc -fvisibility=hidden -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-global -Wno-unused-function -Wno-unused-parameter -Wno-arc-retain-cycles -Wno-error=arc-performSelector-leaks -Wno-error=deprecated-declarations -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=nontrivial-memaccess -Wno-error=unused-result $(GS_PAC_CFLAGS) $(GS_REL_CFLAGS) -Igracesplit
 gracesplit_LDFLAGS := $(GS_LD_LDFLAGS) -Wl,-x
-gracesplit_FRAMEWORKS := UIKit QuartzCore CoreGraphics CoreImage IOSurface
+gracesplit_FRAMEWORKS := UIKit QuartzCore CoreFoundation CoreGraphics CoreImage IOSurface
 
 gracesplit-app_FILES := $(wildcard gracesplit-app/*.m)
 gracesplit-app_CFLAGS := -fobjc-arc -fvisibility=hidden -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-global -Wno-unused-function -Wno-unused-parameter -Wno-arc-retain-cycles -Wno-error=arc-performSelector-leaks -Wno-error=deprecated-declarations -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=nontrivial-memaccess -Wno-error=unused-result $(GS_PAC_CFLAGS) $(GS_REL_CFLAGS) -Igracesplit-app

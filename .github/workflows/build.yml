@@ -1,0 +1,111 @@
+name: Build Duck Float 0.0.1 (roothide)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build.yml'
+      - 'Makefile'
+      - 'control'
+      - 'gracesplit/**'
+      - 'gracesplit-app/**'
+      - 'gracesplitprefs/**'
+      - 'layout/**'
+      - 'tools/**'
+      - 'tests/check_source.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duck-float-roothide-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: macOS 15 · roothide .deb
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_PACKAGE_SCHEME: roothide
+      FINALPACKAGE: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+
+    steps:
+      - name: Checkout Duck Float sources
+        uses: actions/checkout@v4
+
+      - name: Install macOS build tools
+        run: |
+          brew install make dpkg ldid ripgrep xz
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          expat_prefix="$(brew --prefix expat)"
+          echo "PKG_CONFIG_PATH=${expat_prefix}/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LDFLAGS=-L${expat_prefix}/lib" >> "$GITHUB_ENV"
+          echo "CPPFLAGS=-I${expat_prefix}/include" >> "$GITHUB_ENV"
+
+      - name: Checkout roothide Theos
+        uses: actions/checkout@v4
+        with:
+          repository: roothide/theos
+          ref: master
+          path: theos
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Checkout iOS SDKs
+        uses: actions/checkout@v4
+        with:
+          repository: theos/sdks
+          ref: master
+          path: theos/sdks
+          fetch-depth: 1
+
+      - name: Check source and tool availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/check_source.py
+          xcodebuild -version
+          sw_vers
+          echo "SDK set:"
+          find "$THEOS/sdks" -maxdepth 1 -name '*.sdk' -print | sort | tail -8
+          command -v gmake
+          gmake --version | head -2
+          command -v dpkg-deb
+          command -v ldid
+
+      - name: Build roothide deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          gmake clean
+          gmake package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide DISABLE_ROOTLESS_COMPAT_WARNING=1
+
+      - name: Verify and stage deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb="$(find packages -maxdepth 1 -type f -name '*.deb' -print | sort | head -1)"
+          test -n "$deb"
+          echo "Built: $deb"
+          echo "DEB_PATH=$deb" >> "$GITHUB_ENV"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          mkdir -p artifacts
+          cp "$deb" artifacts/Duck-Float_0.0.1_roothide.deb
+          (cd artifacts && shasum -a 256 Duck-Float_0.0.1_roothide.deb > SHA256SUMS)
+          cat artifacts/SHA256SUMS
+
+      - name: Upload roothide deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: duck-float-0.0.1-roothide
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30

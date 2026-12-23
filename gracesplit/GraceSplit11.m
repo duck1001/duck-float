@@ -208,11 +208,11 @@ void gsSetKeyboardCorners(BOOL shown) {
     gsSplitCornerSeq++;
     gsKeyboardCornersShown = shown;
     if (gsKeyboardCornersToken < 0) {
-        notify_register_check("com.zer0.gracesplit.kbcorners", &gsKeyboardCornersToken);
+        notify_register_check("com.duck.splitview.kbcorners", &gsKeyboardCornersToken);
     }
     if (gsKeyboardCornersToken >= 0) {
         notify_set_state(gsKeyboardCornersToken, shown);
-        notify_post("com.zer0.gracesplit.kbcorners");
+        notify_post("com.duck.splitview.kbcorners");
     }
     gsEnsureKeyboardWindow();
     for (NSInteger tag = 10; tag < 14; tag++) {
@@ -461,13 +461,13 @@ void gsSendKeyboardAction(NSInteger code) {
     double height = 0;
     if (pid > 0) {
         if (gsKeyboardActionToken < 0) {
-            notify_register_check("com.zer0.gracesplit.kbaction", &gsKeyboardActionToken);
+            notify_register_check("com.duck.splitview.kbaction", &gsKeyboardActionToken);
             if (gsKeyboardActionToken < 0) {
                 return;
             }
         }
         notify_set_state(gsKeyboardActionToken, (uint64_t)code | (uint64_t)(uint32_t)pid << 8);
-        notify_post("com.zer0.gracesplit.kbaction");
+        notify_post("com.duck.splitview.kbaction");
     }
 }
 
@@ -546,6 +546,12 @@ _G61912705 *gsMakeCornerPanTarget(NSArray *targets, NSInteger corner) {
 
 
 void gsStartSplitPair(NSString *top, NSString *bottom) {
+    if (NSThread.isMainThread) {
+        if (!gsPrefFloatOnly && GSCanPresentFloatingUI()) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            gsStartSplitPair(top, bottom);
+        });
+        return;
+    }
     NSDictionary *request = @{@"top": top, @"bottom": bottom, @"new": @YES};
     NSString *error = nil;
     gsHandleSplitPairRequest(request, &error);
@@ -570,68 +576,90 @@ NSDictionary *gsHandleSplitPairRequest(NSDictionary *request, NSString **errorOu
     if (!top.length || !bottom.length || [top isEqualToString:bottom]) {
         return nil;
     }
-    __block BOOL isNew = NO;
-    id newValue = request[@"new"];
-    if ([newValue respondsToSelector:@selector(boolValue)] && [newValue boolValue]) {
-        gsRunOnMainSync(^{
-            if (gsSplitTopBundleId) {
-                gsTeardownSplitKeeping([NSSet setWithObjects:top, bottom, nil]);
-            }
-        });
-        isNew = YES;
+    // Read all presentation gates on main; callers normally run on a background queue.
+    __block BOOL allowed = NO;
+    gsRunOnMainSync(^{ allowed = !gsPrefFloatOnly && GSCanPresentFloatingUI(); });
+    if (!allowed) {
+        if (errorOut) *errorOut = @"当前无法使用上下分屏";
+        return nil;
     }
-    GSHostLayout host = gsCurrentGeometry();
-    for (NSString *bundleId in @[top, bottom]) {
-        __block BOOL hasWindow = NO;
-        gsRunOnMainSync(^{
-            hasWindow = gsItemsByBundle[bundleId] && [gsItemsByBundle[bundleId] window] != nil;
-        });
-        if (hasWindow) {
-            continue;
-        }
-        __block BOOL launched = NO;
-        gsRunOnMainSync(^{
-            launched = gsAppIsForeground(bundleId);
-            if (launched) {
-                gsSplitLaunchActive = YES;
-                if (!gsSplitLaunching) {
-                    gsSplitLaunching = [NSMutableSet set];
-                }
-                [gsSplitLaunching addObject:bundleId];
-            }
-        });
-        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-        __block NSString *error = nil;
-        double centerX = host.fields[6] * 0.5;
-        double centerY = host.fields[7] * 0.5;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            gsOpenFloatWindow(CGPointMake(centerX, centerY), bundleId, ^(NSString *result) {
-                error = result;
-                dispatch_semaphore_signal(semaphore);
-            });
-        });
-        if (dispatch_semaphore_wait(semaphore,
-                                    dispatch_time(DISPATCH_TIME_NOW, 8000000000)) != 0) {
-            error = @"打开超时";
-        }
-        if (launched) {
-            gsRunOnMainSync(^{
-                gsSplitLaunchActive = NO;
-                [gsSplitLaunching removeObject:bundleId];
-                _G573996df *item = gsItemsByBundle[bundleId];
-                item.window.hidden = YES;
-            });
-        }
-        if (errorOut && error) {
-            *errorOut = error;
-        }
-        if (error) {
-            return nil;
-        }
+    if (NSThread.isMainThread) {
+        // This legacy synchronous bridge waits on the main queue, so it must not run on it.
+        if (errorOut) *errorOut = @"请从后台调用同步分屏请求";
+        return nil;
     }
+    BOOL isNew = [request[@"new"] respondsToSelector:@selector(boolValue)] && [request[@"new"] boolValue];
+    // Keep mutable launch state on main. The worker waits for each scene but never
+    // keeps gsSplitLaunchActive set during a wait or hides another request's item.
+    NSMutableDictionary<NSString *, _G573996df *> *owned = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, _G573996df *> *participants = [NSMutableDictionary dictionary];
     __block NSString *result = nil;
     gsRunOnMainSync(^{
-        result = isNew ? gsCreateSplitPair(top, bottom) : gsStartSplit(top, bottom);
+        if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) { result = @"当前无法使用上下分屏"; return; }
+        if (isNew && gsSplitTopBundleId) gsTeardownSplitKeeping([NSSet setWithObjects:top, bottom, nil]);
+    });
+    for (NSString *bundleId in @[top, bottom]) {
+        if (result) break;
+        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+        __block BOOL expired = NO;
+        gsRunOnMainSync(^{
+            if (gsPrefFloatOnly || !GSCanPresentFloatingUI()) {
+                result = @"当前无法使用上下分屏";
+                dispatch_semaphore_signal(semaphore);
+                return;
+            }
+            _G573996df *prior = gsItemsByBundle[bundleId];
+            if (prior.window && !prior.duckOpenCallbacks) {
+                participants[bundleId] = prior;
+                dispatch_semaphore_signal(semaphore);
+                return;
+            }
+            BOOL launched = !prior && gsAppIsForeground(bundleId);
+            BOOL hide = launched && ![gsSplitLaunching containsObject:bundleId];
+            BOOL previous = gsSplitLaunchActive;
+            if (launched) gsSplitLaunchActive = YES;
+            if (hide) {
+                if (!gsSplitLaunching) gsSplitLaunching = [NSMutableSet set];
+                [gsSplitLaunching addObject:bundleId];
+            }
+            CGRect bounds = UIScreen.mainScreen.bounds;
+            @try {
+                gsOpenFloatWindow(CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)), bundleId, ^(NSString *error) {
+                    if (hide) [gsSplitLaunching removeObject:bundleId];
+                    if (expired) return;
+                    _G573996df *item = gsItemsByBundle[bundleId];
+                    result = error;
+                    if (!result && item.window) participants[bundleId] = item;
+                    else if (!result) result = @"目标应用没有可用窗口";
+                    dispatch_semaphore_signal(semaphore);
+                });
+                if (!prior && gsItemsByBundle[bundleId]) owned[bundleId] = gsItemsByBundle[bundleId];
+            } @finally { gsSplitLaunchActive = previous; }
+        });
+        if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 13LL * NSEC_PER_SEC))) {
+            gsRunOnMainSync(^{ expired = YES; result = @"打开超时"; });
+        }
+    }
+    gsRunOnMainSync(^{
+        if (!result && (gsPrefFloatOnly || !GSCanPresentFloatingUI() ||
+                        !participants[top].window || !participants[bottom].window ||
+                        participants[top] != gsItemsByBundle[top] || participants[bottom] != gsItemsByBundle[bottom])) {
+            result = @"窗口或模式已改变，分屏已取消";
+        }
+        if (!result) result = isNew ? gsCreateSplitPair(top, bottom) : gsStartSplit(top, bottom);
+        if (result) {
+            for (NSString *key in @[top, bottom]) {
+                _G573996df *item = gsItemsByBundle[key];
+                if (!item || item.splitRole || item.minimized) continue;
+                if (item == owned[key] && (!item.window || item.window.hidden)) {
+                    gsCloseItem(item, YES);
+                } else if (item == participants[key] && item.window.hidden && GSCanPresentFloatingUI()) {
+                    item.window.hidden = NO;
+                    item.window.alpha = 1;
+                    gsLayoutFloatWindow(item);
+                }
+            }
+        }
     });
     if (!result) {
         return @{@"split": @YES};
@@ -720,7 +748,7 @@ double gsRefreshKeyboardHeight(void) {
                 notify_cancel(gsKeyboardHeightToken);
             }
             gsKeyboardHeightToken = -1;
-            NSString *name = [NSString stringWithFormat:@"com.zer0.gracesplit.kbheight.%d", pid];
+            NSString *name = [NSString stringWithFormat:@"com.duck.splitview.kbheight.%d", pid];
             notify_register_check(name.UTF8String, &gsKeyboardHeightToken);
             gsKeyboardReportedPid = pid;
         }
@@ -732,7 +760,7 @@ double gsRefreshKeyboardHeight(void) {
             gsKeyboardReportedA = (state >> 49) & 1;
             gsKeyboardReportedB = (state >> 51) & 1;
             if (gsKeyboardGlobeToken < 0 &&
-                (notify_register_check("com.zer0.gracesplit.kbextglobe", &gsKeyboardGlobeToken),
+                (notify_register_check("com.duck.splitview.kbextglobe", &gsKeyboardGlobeToken),
                  gsKeyboardGlobeToken < 0)) {
                 gsKeyboardExtGlobe = NO;
             } else {
@@ -1287,6 +1315,12 @@ void gsSwitcherPanChanged(id self, SEL _cmd, id gesture) {
         double lift = height - point.y;
         NSInteger state = gsSwitcherPanState;
         NSInteger next;
+        if (gsPrefFloatOnly) {
+            // A separate two-state path: increasing lift must never arm a split pair.
+            next = eligible && now - stillSince > 0.1 && lift > height * 0.30 ? 1 : 0;
+            if (next == state) goto done;
+            goto apply;
+        }
         if (state == 1) {
             if (!(lift <= height * 0.45)) {
                 next = 2;
@@ -1352,6 +1386,10 @@ void gsSwitcherPanEnded(id self, SEL _cmd, id gesture) {
     gsCardDeckSampledAt = CACurrentMediaTime();
     NSString *bundleId = gsSwitcherBundleId;
     NSInteger state = bundleId ? gsSwitcherPanState : 0;
+    if ((state == 2 && gsPrefFloatOnly) || (state && !GSCanPresentFloatingUI())) {
+        gsHideIslandCard();
+        state = 0;
+    }
     if (state != 0) {
         _G573996df *item = gsItemsByBundle[bundleId];
         if (item.splitRole != 0 && gsSplitTopBundleId) {
@@ -1436,10 +1474,7 @@ void gsSwitcherPanEnded(id self, SEL _cmd, id gesture) {
                         UIView *card = [[UIView alloc] initWithFrame:rect];
                         card.tag = 1;
                         card.backgroundColor = UIColor.clearColor;
-                        card.layer.shadowColor = UIColor.blackColor.CGColor;
-                        card.layer.shadowRadius = 14.0;
-                        card.layer.shadowOffset = CGSizeMake(0, 6.0);
-                        card.layer.shadowOpacity = 0;
+                        card.layer.shadowOpacity = 0; // GSApplyPreviewShadow uses the final card bounds.
                         UIView *clip = [[UIView alloc] initWithFrame:card.bounds];
                         clip.tag = 5;
                         clip.autoresizingMask =
@@ -1477,11 +1512,11 @@ void gsSwitcherPanEnded(id self, SEL _cmd, id gesture) {
                         CABasicAnimation *shadow =
                             [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
                         shadow.fromValue = @0;
-                        shadow.toValue = @0.35;
+                        GSApplyPreviewShadow(card, card.bounds, clip.layer.cornerRadius, NO);
+                        shadow.toValue = @(card.layer.shadowOpacity);
                         shadow.duration = 0.4;
                         shadow.timingFunction = [CAMediaTimingFunction
                             functionWithName:kCAMediaTimingFunctionEaseOut];
-                        card.layer.shadowOpacity = 0.35f;
                         [card.layer addAnimation:shadow forKey:@"hxsShadowIn"];
                         NSInteger seq = ++gsSnapshotSeq;
                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4000000000),
@@ -1612,6 +1647,7 @@ CGPoint gsGestureFixedPoint(id gesture) {
 }
 
 void gsLaunchSplitApp(NSString *bundleId, NSInteger retries) {
+    if (!GSCanPresentFloatingUI()) { gsDismissSnapshot(YES); return; }
     if (retries < 1 || !gsSwitcherTransitioning()) {
         CGRect bounds = UIScreen.mainScreen.bounds;
         double x = CGRectGetMidX(bounds);
