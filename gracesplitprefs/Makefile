@@ -25,7 +25,7 @@ include $(THEOS)/makefiles/common.mk
 BUNDLE_NAME := gracesplitprefs
 
 gracesplitprefs_FILES := $(wildcard *.m)
-gracesplitprefs_CFLAGS := -fobjc-arc -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-global -Wno-unused-function -Wno-unused-parameter -Wno-arc-retain-cycles -Wno-error=arc-performSelector-leaks -Wno-error=deprecated-declarations -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=nontrivial-memaccess -Wno-error=unused-result $(GS_PAC_CFLAGS) $(GS_REL_CFLAGS)
+gracesplitprefs_CFLAGS := -fobjc-arc -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -Wno-unused-parameter -Wno-arc-retain-cycles -Wno-error=arc-performSelector-leaks -Wno-error=deprecated-declarations -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=nontrivial-memaccess -Wno-error=unused-result $(GS_PAC_CFLAGS) $(GS_REL_CFLAGS)
 gracesplitprefs_LDFLAGS := -Wl,-x -Wl,-unexported_symbol,'_OBJC_IVAR_$$_GSLinkListCell._accessory' -Wl,-unexported_symbol,'_OBJC_IVAR_$$_GSLinkListCell._chevron' -Wl,-unexported_symbol,'_OBJC_IVAR_$$_GSLinkListCell._valueLabel' -Wl,-unexported_symbol,'_OBJC_IVAR_$$_GSSegmentCell._seg'
 gracesplitprefs_FRAMEWORKS := UIKit QuartzCore CoreFoundation
 gracesplitprefs_PRIVATE_FRAMEWORKS := Preferences
