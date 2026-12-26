@@ -163,7 +163,7 @@ void gsLayoutSidebar(BOOL rebuildCells) {
             double radius = MAX(8.0, round(scale * gsDisplayCornerRadius() * 10.0) / 10.0);
             cell.clip.layer.cornerRadius = radius;
             cell.shield.layer.cornerRadius = radius;
-            GSApplyPreviewShadow(cell, cell.bounds, radius, YES);
+            cell.layer.shadowOpacity = 0;
             double dotsH = 112.0;
             if (!landscape) {
                 dotsH = MIN(MAX(10.0, round(scale * 54.0)), 24.0);
@@ -171,20 +171,9 @@ void gsLayoutSidebar(BOOL rebuildCells) {
             [cell.dots sizeToFit];
             cell.dots.center = CGPointMake(56.0, dotsH * 0.5);
             double badgeY = cellH - 8.0 - 26.0;
-            cell.badge.frame = CGRectMake(43.0, badgeY, 26.0, 26.0);
+            cell.badge.frame = CGRectMake(112 - 26 - 6, badgeY, 26.0, 26.0);
             cell.controls.center = CGPointMake(56.0, MAX(16.0, cell.dots.center.y));
             cell.dotsBottom = MAX(26.0, dotsH + 12.0);
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            cell.ring.frame = cell.bounds;
-            cell.ringMask.frame = cell.bounds;
-            cell.ringMask.path =
-                [UIBezierPath bezierPathWithRoundedRect:CGRectInset(cell.bounds, 1.5, 1.5)
-                                           cornerRadius:MAX(1.0, radius - 1.5)].CGPath;
-            double gradientSize = ceil(hypot(112.0, cellH));
-            cell.ringGradient.bounds = CGRectMake(0, 0, gradientSize, gradientSize);
-            cell.ringGradient.position = CGPointMake(56.0, cellH * 0.5);
-            [CATransaction commit];
             UIView *sceneView = item.sceneView;
             if (sceneView && item.window.hidden && sceneView.superview != cell.clip) {
                 [cell.clip insertSubview:sceneView atIndex:0];
@@ -234,7 +223,7 @@ void gsPlaceSidebarWindow(CGRect frame, UIWindow *window, UIView *root) {
         CGRectMake(0, 0, frame.size.width, frame.size.height), layout.snapped);
     // The snapped transform rotates local content but has zero translation.
     // Window centers must include the scene-origin offset in landscape.
-    CGAffineTransform placement = gsDuckSchedule ? layout.transform : layout.snapped;
+    CGAffineTransform placement = layout.transform;
     window.frame = CGRectMake(
         round(placement.tx + center.y * layout.snapped.c +
               center.x * layout.snapped.a - applied.size.width * 0.5),
@@ -613,6 +602,16 @@ void gsCellPan(_Ga28eeb66 *cell, CGPoint *grab,
     if (!cell || !item.window) {
         return;
     }
+    if (gsDuckSchedule) {
+        if (gesture.state == UIGestureRecognizerStateEnded && item.minimized &&
+            item == gsItemsByBundle[item.bundleId] && [sidebar.cells containsObject:cell]) {
+            CGPoint travel = [gesture translationInView:sidebar.root];
+            CGFloat inward = sidebar.right ? -travel.x : travel.x;
+            if (inward >= 28 && inward > fabs(travel.y) * 1.2) GSScheduleSwitchSide();
+        }
+        return;
+    }
+    if (item.minimized && gesture.state != UIGestureRecognizerStateBegan) return;
     CGPoint point = gsPanGesturePoint(gesture);
     GSWindowLayout layout = gsWindowGeom(item.window);
     if (gesture.state == UIGestureRecognizerStateBegan) {
@@ -762,8 +761,10 @@ void gsThrowItem(CGPoint velocity, _G573996df *item) {
         vel[1] = 0;
     }
     item.animSeq = item.animSeq + 1;
-    double minPos[2] = {halfW + 4.0, halfH + 30.0};
-    double maxPos[2] = {layout.size.width - halfW - 4.0,
+    CGFloat left = 4, right = 4;
+    GSScheduleInsets(layout, &left, &right);
+    double minPos[2] = {halfW + left, halfH + 30.0};
+    double maxPos[2] = {layout.size.width - halfW - right,
                         layout.size.height - halfH - 12.0};
     BOOL outside[2] = {pos[0] < minPos[0] || pos[0] > maxPos[0],
                        pos[1] < minPos[1] || pos[1] > maxPos[1]};

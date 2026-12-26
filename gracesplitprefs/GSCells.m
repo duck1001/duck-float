@@ -31,7 +31,7 @@
         _valueLabel = [UILabel new];
         _valueLabel.font = [UIFont systemFontOfSize:17];
         _valueLabel.textColor = [UIColor secondaryLabelColor];
-        UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
         _chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:configuration]];
         _chevron.tintColor = [UIColor tertiaryLabelColor];
         _accessory = [UIView new];

@@ -27,9 +27,19 @@ static NSArray<NSString *> *GSAPArray(id value) {
         if ([item isKindOfClass:NSString.class] && [item length] && [item length] <= 512) [set addObject:item];
     return set.array;
 }
-static NSArray *GSAPDefaultTools(void) { return @[@"restoreLast", @"showShelf", @"hideAll", @"restoreAll"]; }
+static NSArray *GSAPDefaultTools(void) { return @[@"screenRecord", @"screenshot", @"search", @"vpn", @"respring", @"shelveFront"]; }
 static NSArray *GSAPAllTools(void) {
-    return @[@{@"id":@"restoreLast", @"name":@"恢复最近浮窗", @"symbol":@"arrow.uturn.backward"},
+    return @[
+             @{@"id":@"screenRecord", @"name":@"录屏", @"symbol":@"record.circle", @"hint":@"从系统控制中心开始或停止录制"},
+             @{@"id":@"screenshot", @"name":@"截图", @"symbol":@"camera.viewfinder", @"hint":@"收起圆盘后截屏"},
+             @{@"id":@"search", @"name":@"搜索应用", @"symbol":@"magnifyingglass", @"hint":@"打开系统搜索"},
+             @{@"id":@"vpn", @"name":@"VPN", @"symbol":@"network", @"hint":@"切换当前 VPN；连接时圆盘按钮为红色"},
+             @{@"id":@"respring", @"name":@"注销", @"symbol":@"arrow.clockwise", @"hint":@"确认后重新启动 SpringBoard"},
+             @{@"id":@"shelveFront", @"name":@"将前台应用放置在侧边", @"symbol":@"sidebar.right", @"hint":@"将当前应用转为浮窗并收纳"},
+             @{@"id":@"brightness", @"name":@"亮度", @"symbol":@"sun.max", @"hint":@"停留 1 秒后沿弧滑动"},
+             @{@"id":@"volume", @"name":@"音量", @"symbol":@"speaker.wave.2", @"hint":@"停留 1 秒后沿弧滑动"},
+             @{@"id":@"torch", @"name":@"手电筒", @"symbol":@"flashlight.on.fill", @"hint":@"轻选开关，停留 1 秒调节亮度"},
+             @{@"id":@"restoreLast", @"name":@"恢复最近浮窗", @"symbol":@"arrow.uturn.backward"},
              @{@"id":@"showShelf", @"name":@"浮窗收纳架", @"symbol":@"square.stack.3d.up"},
              @{@"id":@"hideAll", @"name":@"隐藏全部浮窗", @"symbol":@"eye.slash"},
              @{@"id":@"restoreAll", @"name":@"恢复全部浮窗", @"symbol":@"rectangle.stack"},
@@ -195,8 +205,8 @@ static UIImage *GSAPIcon(NSString *bundle) {
     if (indexPath.section == 0) { identifier = self.selected[indexPath.row]; item = self.byIdentifier[identifier]; }
     else { item = self.availableItems[indexPath.row]; identifier = item[@"id"]; }
     cell.textLabel.text = item[@"name"] ?: identifier;
-    cell.detailTextLabel.text = self.tools ? @"浮窗工具" : (item ? identifier : @"应用未被系统枚举（可能已卸载）；可移除或稍后刷新。");
-    if (self.tools) cell.imageView.image = [UIImage systemImageNamed:item[@"symbol"] ?: @"circle"];
+    cell.detailTextLabel.text = self.tools ? (item[@"hint"] ?: @"浮窗工具") : (item ? identifier : @"应用未被系统枚举（可能已卸载）；可移除或稍后刷新。");
+    if (self.tools) cell.imageView.image = [UIImage systemImageNamed:(item[@"symbol"] ?: @"circle") withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightRegular]];
     else {
         UIImage *icon = self.icons[identifier];
         if (!icon) { icon = GSAPIcon(identifier); if (icon) self.icons[identifier] = icon; }
@@ -292,18 +302,19 @@ static UIImage *GSAPIcon(NSString *bundle) {
     [super viewWillAppear:animated];
     CFPreferencesAppSynchronize((__bridge CFStringRef)GSAPDomain); [self.tableView reloadData];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 5; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    switch (section) { case 0:return 2; case 1:return 4; case 2:return 4; default:return 2; }
+    switch (section) { case 0:return 2; case 1:return 4; case 2:return 5; case 3:return 2; default:return 3; }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"Duck 浮窗 · 内置启动器", @"应用、工具与层数", @"底角手势", @"录屏与排除应用"][section];
+    return @[@"FloatDock · 内置启动器", @"应用、工具与层数", @"底角手势", @"录屏与排除应用", @"圆盘布局"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"从所选底角向屏幕内拖动，按方向与距离选择，松手执行。回到圆心或移出圆盘后松手取消。内置实现，不依赖第三方 Arc；不播放音效、不产生震动。锁屏或总开关关闭时不可用。";
-        case 1: return @"App 可设为无或 1–4 层，工具为 0–3 层；设为无就不显示该类内容。工具在内、App 在外，左右镜像。应用超过单页容量时，最外层提供翻页箭头；停留 0.7 秒翻页，移向应用再松手。未选 App 会提示去设置。选中的应用以自由浮窗打开。";
-        case 2: return @"边距从屏幕安全区内缘计算，自动适配横竖屏；旋转或修改偏好会取消当前手势。灵敏度越高，所需拖动越短。默认优先使用系统手势视图，只有从底角热区向内划过阈值才识别，不主动延迟点击。系统可能优先识别其他手势；如划不出圆盘，可关闭该选项。关闭或系统视图不可用时改用独立小热区，热区内从按下起接收触摸，无法跨 App 返还点击。可调整热区和边距减少冲突。";
+        case 1: return @"工具在内、应用在外。停在箭头上 0.7 秒翻页，再移到图标松手。亮度、音量和手电筒可停留 1 秒调节。VPN 连接和录屏中显示红色。";
+        case 2: return @"默认使用独立底角热区，按下后向内滑约 20 点展开。热区会占用底角点击；可缩小范围或改用系统手势视图。旧版升级后若划不出，请关闭「优先使用系统手势视图」。边距只改变圆盘位置。";
+        case 4: return @"每向外一排多两个位置；屏幕较小时会自动缩放。";
         default: return @"录屏/屏幕镜像隐藏仅根据 UIScreen.isCaptured 及系统通知收起圆盘和热区；通知延迟或系统差异可能留下首帧，不能保证完全不可见。截图通知发生在截图之后，只能事后收起，不能阻止或移除本次截图中的圆盘。不使用内容保护机制。排除列表非空但无法读取前台 App 时，为避免误触会保守暂停圆盘。";
     }
 }
@@ -327,13 +338,15 @@ static UIImage *GSAPIcon(NSString *bundle) {
 }
 - (NSString *)sliderCaption:(NSString *)key value:(double)value {
     if ([key isEqualToString:@"arcSensitivity"]) return [NSString stringWithFormat:@"灵敏度 · %.2f×", value];
-    return [NSString stringWithFormat:@"%@ · %.0f pt", [key isEqualToString:@"arcTriggerSize"] ? @"触发区半径" : @"底角边距", value];
+    if ([key isEqualToString:@"arcFirstRow"]) return [NSString stringWithFormat:@"首排容量 · %.0f 个", value];
+    NSString *name = @{@"arcTriggerSize":@"触发区大小", @"arcEdgeMargin":@"圆盘边距", @"arcIconSize":@"图标大小", @"arcIconSpacing":@"图标间距"}[key];
+    return [NSString stringWithFormat:@"%@ · %.0f pt", name, value];
 }
 - (UITableViewCell *)sliderCell:(NSString *)key minimum:(double)minimum maximum:(double)maximum fallback:(double)fallback {
     GSArcControlCell *cell = [[GSArcControlCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     GSArcKeySlider *slider = [GSArcKeySlider new]; slider.preferenceKey = key;
     slider.minimumValue = minimum; slider.maximumValue = maximum; slider.value = GSAPNumber(key, fallback, minimum, maximum);
-    slider.accessibilityLabel = [key isEqualToString:@"arcSensitivity"] ? @"灵敏度" : ([key isEqualToString:@"arcTriggerSize"] ? @"触发区半径" : @"底角边距");
+    slider.accessibilityLabel = [[[self sliderCaption:key value:slider.value] componentsSeparatedByString:@" · "] firstObject];
     slider.accessibilityValue = [self sliderCaption:key value:slider.value]; slider.accessibilityHint = @"调节后即时保存并生效";
     // While tracking, update the visible value continuously, but post the
     // expensive cross-process reload only on release or a VoiceOver adjustment.
@@ -373,7 +386,13 @@ static UIImage *GSAPIcon(NSString *bundle) {
         if (row == 0) return [self sliderCell:@"arcTriggerSize" minimum:16 maximum:80 fallback:36];
         if (row == 1) return [self sliderCell:@"arcEdgeMargin" minimum:0 maximum:40 fallback:9];
         if (row == 2) return [self sliderCell:@"arcSensitivity" minimum:.5 maximum:2 fallback:1];
-        return [self switchCell:@"arcUseSystemGesture" title:@"优先使用系统手势视图" fallback:YES];
+        if (row == 3) return [self segmentCell:@"arcTriggerShape" title:@"触发区形状" items:@[@"扇形", @"圆角矩形"] fallback:0];
+        return [self switchCell:@"arcUseSystemGesture" title:@"优先使用系统手势视图" fallback:NO];
+    }
+    if (section == 4) {
+        if (row == 0) return [self sliderCell:@"arcFirstRow" minimum:4 maximum:7 fallback:6];
+        if (row == 1) return [self sliderCell:@"arcIconSize" minimum:20 maximum:40 fallback:28];
+        return [self sliderCell:@"arcIconSpacing" minimum:0 maximum:12 fallback:0];
     }
     if (row == 0) return [self switchCell:@"arcHideDuringCapture" title:@"录屏 / 镜像时收起（截图仅事后）" fallback:YES];
     return [self linkCell:@"arcExcludedApps" title:@"排除前台应用"];

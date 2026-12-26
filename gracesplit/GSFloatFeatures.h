@@ -5,7 +5,7 @@
 // Shared contract for the floating-window extensions. All UI work is main-thread only.
 extern BOOL gsPrefFloatOnly;
 extern BOOL gsDuckClassic, gsDuckSchedule, gsDuckRight, gsDuckTapClose, gsDuckCorner, gsDuckBottom, gsDuckKeep, gsDuckCenter;
-extern NSInteger gsDuckCount;
+extern NSInteger gsDuckCount, gsDuckNotch;
 void GSScheduleReload(void);
 void GSDuckUpdateChrome(_G573996df *item);
 void GSReloadFeaturePreferences(void);

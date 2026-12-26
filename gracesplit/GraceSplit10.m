@@ -287,6 +287,8 @@ UIView *gsMakeSceneView(_G573996df *item) {
     if (![sceneView respondsToSelector:@selector(setDisplayMode:animationFactory:completion:)]) {
         return nil;
     }
+    sceneView.opaque = NO;
+    sceneView.backgroundColor = UIColor.clearColor;
     [sceneView setDisplayMode:4 animationFactory:nil completion:nil];
     return sceneView;
 }
@@ -320,7 +322,7 @@ void gsCloseBundle(NSString *bundleId) {
     SEL request = NSSelectorFromString(@"terminateApplication:forReason:andReport:withDescription:");
     if ([service respondsToSelector:request]) {
         ((void (*)(id, SEL, NSString *, NSInteger, BOOL, NSString *))objc_msgSend)(
-            service, request, bundleId, 1, NO, @"Duck Float: user closed window");
+            service, request, bundleId, 1, NO, @"FloatDock: user closed window");
     } else gsShowToast(@"已关闭浮窗，系统未提供退出接口", 0, 2);
 }
 
@@ -341,7 +343,6 @@ void gsLongPressDrag(_G573996df *item, UIGestureRecognizer *gesture) {
         return;
     }
     if (gsPrefFloatOnly) {
-        if (gesture.state == UIGestureRecognizerStateEnded) GSSaveFloatLayout(item);
         return; // Ordinary pan remains responsible for movement; no split preview or hot zone.
     }
     CGPoint location = [gesture locationInView:gesture.view];
@@ -781,7 +782,7 @@ static void gsClassicResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, 
 }
 
 _G61912705 *gsMakeResizeTarget(_G573996df *item, NSUInteger corner) {
-    __block BOOL centered = NO;
+    __block BOOL centered = NO, tracking = NO;
     __block NSInteger orientation = 0;
     __weak _G573996df *weakItem = item;
     __block CGSize size = CGSizeZero;
@@ -799,7 +800,12 @@ _G61912705 *gsMakeResizeTarget(_G573996df *item, NSUInteger corner) {
             live.resizing = NO;
             return;
         }
-        if (pan.state == UIGestureRecognizerStateBegan) centered = !gsDuckClassic;
+        if (pan.state == UIGestureRecognizerStateBegan) {
+            tracking = !live.resizing && (!gsDuckClassic || corner < 2);
+            centered = !gsDuckClassic;
+        }
+        if (!tracking) return;
+        if (pan.state >= UIGestureRecognizerStateEnded) tracking = NO;
         if (!centered) {
             if (corner < 2) gsClassicResizeItem(live, corner == 1, &size, &small, &startWantScale,
                                                &startSpot, &look, &anchor, &startPoint, pan);
@@ -823,6 +829,7 @@ _G61912705 *gsMakeResizeTarget(_G573996df *item, NSUInteger corner) {
         if (live.orientation != orientation || gsDuckClassic || pan.state == UIGestureRecognizerStateCancelled ||
             pan.state == UIGestureRecognizerStateFailed) {
             live.resizing = NO;
+            tracking = NO;
             if (live.orientation == orientation) {
                 live.wantScale = startWantScale;
                 live.spot = startSpot;
@@ -839,93 +846,6 @@ _G61912705 *gsMakeResizeTarget(_G573996df *item, NSUInteger corner) {
         if (!live.resizing) GSSaveFloatLayout(live);
     };
     return target;
-}
-
-void gsPinchItem(_G573996df *item, NSString *bundleId, double *startScale,
-                 CGPoint *startSpot, double *anchorX, double *anchorY,
-                 CGPoint *startPoint, double *look, UIGestureRecognizer *gesture) {
-    if (!item) {
-        return;
-    }
-    GSWindowLayout layout = gsWindowGeom(item.window);
-    double width = layout.size.width;
-    double height = layout.size.height;
-    BOOL landscape = item.orientation == 3 || item.orientation == 4;
-    CGSize base = gsFixedSize();
-    double baseWidth = landscape ? base.height : base.width;
-    double baseHeight = landscape ? base.width : base.height;
-    item.resizing = gesture.state == UIGestureRecognizerStateBegan ||
-                    gesture.state == UIGestureRecognizerStateChanged;
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        gsStopThrowing(item, NO);
-        item.animSeq = item.animSeq + 1;
-        item.hasHome = NO;
-        item.lift = 0;
-        item.bump = CGPointZero;
-        *startScale = item.scale;
-        *startSpot = item.spot;
-        *anchorX = width * item.spot.x;
-        *anchorY = height * item.spot.y - round(item.scale * baseHeight) * 0.5;
-        *startPoint = gsGestureStartPoint(gesture, item);
-        *look = 1.0;
-    }
-    if (gesture.state == UIGestureRecognizerStateBegan ||
-        gesture.state == UIGestureRecognizerStateChanged) {
-        CGPoint point = gsGesturePointForItem(gesture, item);
-        double startHeight = round(*startScale * baseHeight);
-        double rawScale = *startScale * ((point.y + startHeight) - startPoint->y) / startHeight;
-        double maxScale = fmin((width - 8.0) / baseWidth, (height - 64.0) / baseHeight);
-        double scale = fmin(fmax(rawScale, 0.25), fmin(maxScale, 0.7));
-        item.wantScale = scale;
-        double newLook = 1.0;
-        if (rawScale < item.wantScale) {
-            newLook = 1.0 - 0.12 * (1.0 - exp((1.0 - rawScale / item.wantScale) * -2.5));
-        }
-        *look = newLook;
-        item.look = newLook;
-        item.lookAnchor = CGPointMake(0.5, 0);
-        item.spot = CGPointMake((point.x + *anchorX - startPoint->x) / width,
-                                (round(item.wantScale * baseHeight) * 0.5 + *anchorY) / height);
-        gsLayoutFloatWindow(item);
-        return;
-    }
-    CGPoint velocity = [(UIPanGestureRecognizer *)gesture velocityInView:item.content];
-    BOOL ended = gesture.state == UIGestureRecognizerStateEnded;
-    if (!ended || ((velocity.y > -1000.0 || -velocity.y <= fabs(velocity.x)) &&
-                   *look > 0.9) ||
-        gsItemIsLocked(item)) {
-        gsSetLook(1.0, item.lookAnchor.x, item.lookAnchor.y, item,
-                  fabs(velocity.x) < 800.0 || !ended);
-        if (fabs(velocity.x) >= 800.0 && ended && fabs(velocity.y) < fabs(velocity.x)) {
-            gsSetMinimized(bundleId, 1, @(velocity.x > 0), @(item.spot.y));
-            if (item.minimized) {
-                item.spot = *startSpot;
-                item.wantScale = *startScale;
-            }
-        }
-        if (ended && !item.minimized) GSSaveFloatLayout(item);
-        return;
-    }
-    gsStopThrowing(item, NO);
-    item.animSeq = item.animSeq + 1;
-    UIWindow *window = item.window;
-    GSWindowLayout windowLayout = gsWindowGeom(window);
-    window.userInteractionEnabled = NO;
-    CGPoint translation = CGPointMake(
-        windowLayout.transform.tx + windowLayout.transform.c * -40.0,
-        windowLayout.transform.ty + windowLayout.transform.d * -40.0);
-    [UIView animateWithDuration:0.24
-                          delay:0
-                        options:0x20000
-                     animations:^{
-                         window.transform = CGAffineTransformConcat(
-                             CGAffineTransformMakeScale(0.82, 0.82),
-                             CGAffineTransformMakeTranslation(translation.x, translation.y));
-                         window.alpha = 0;
-                     }
-                     completion:^(BOOL finished) {
-                         if (gsItemsByBundle[bundleId] == item) gsCloseBundle(bundleId);
-                     }];
 }
 
 NSMutableDictionary *gsMakeCap(CGRect rect, UIImage *icon, NSString *label, double corner) {

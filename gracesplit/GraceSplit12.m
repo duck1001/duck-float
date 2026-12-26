@@ -701,12 +701,12 @@ void gsRegisterIconActions(void) {
     // entries, so the handler still enforces the live mode at invocation time.
     static dispatch_once_t floatOnce, splitOnce;
     dispatch_once(&floatOnce, ^{
-        registerAction(@"com.duck.splitview.float", @"浮窗打开", @"Duck 浮窗", @"pip", gsIconActionHandler(0));
+        registerAction(@"com.duck.splitview.float", @"浮窗打开", @"FloatDock", @"pip", gsIconActionHandler(0));
     });
     if (gsPrefFloatOnly) return;
     dispatch_once(&splitOnce, ^{
-        registerAction(@"com.duck.splitview.split", @"分屏打开", @"Duck 浮窗", @"rectangle.split.2x1", gsIconActionHandler(1));
-        registerAction(@"com.duck.splitview.ask", @"浮窗或分屏（询问）", @"Duck 浮窗", @"questionmark.circle", gsIconActionHandler(-1));
+        registerAction(@"com.duck.splitview.split", @"分屏打开", @"FloatDock", @"rectangle.split.2x1", gsIconActionHandler(1));
+        registerAction(@"com.duck.splitview.ask", @"浮窗或分屏（询问）", @"FloatDock", @"questionmark.circle", gsIconActionHandler(-1));
     });
 }
 

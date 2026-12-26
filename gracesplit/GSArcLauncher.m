@@ -7,13 +7,16 @@
 #import "GSFloatFeatures.h"
 #import "GSArcGeometry.h"
 #import "GSExternalKeyboard.h"
+#import "GSArcInteraction.h"
+#import "GSArcTools.h"
+#import "GSArcAdjustment.h"
 
-/* Built in, not an adapter for a third-party Arc package. No hooks, haptics,
- * sound, secure-content flags, event replay, or capture-protection tricks.
- * Prefer the project's native gesture surface, restricted to two small bottom
- * corners. On unsupported systems or in compatibility mode, two independent
- * corner windows reserve touches from touch-down. Never replay touches.
- * The full-screen drawing window is always non-key and noninteractive. */
+/* Use the same main-display scene as floating apps. No key windows, event
+ * replay, sound or haptics. Touch windows are limited to the two corners. */
+extern id gsSceneManager(void);
+extern UIWindow *gsWindowWithScene(Class cls, UIWindowScene *scene);
+static GSArcPoint GSArcLocal(CGPoint p) { return (GSArcPoint){p.x, p.y}; }
+static CGPoint GSArcCGPoint(GSArcPoint p) { return CGPointMake(p.x, p.y); }
 static NSString *const GSArcDomain = @"com.duck.splitview";
 static BOOL GSArcIsSpringBoard(void) {
     return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"];
@@ -44,16 +47,24 @@ static id GSArcGet(id object, NSString *name) {
     return nil;
 }
 static NSArray<NSString *> *GSArcToolActions(void) {
-    return @[@"restoreLast", @"showShelf", @"hideAll", @"restoreAll", @"minimize", @"fullscreen"];
+    return @[@"restoreLast", @"showShelf", @"hideAll", @"restoreAll", @"minimize", @"fullscreen",
+             @"screenRecord", @"screenshot", @"search", @"vpn", @"respring", @"shelveFront",
+             @"brightness", @"volume", @"torch"];
 }
 static NSString *GSArcToolName(NSString *action) {
     return @{@"restoreLast":@"恢复最近浮窗", @"showShelf":@"浮窗收纳架", @"hideAll":@"隐藏全部浮窗",
-             @"restoreAll":@"恢复全部浮窗", @"minimize":@"最小化当前浮窗", @"fullscreen":@"当前浮窗全屏"}[action] ?: action;
+             @"restoreAll":@"恢复全部浮窗", @"minimize":@"最小化当前浮窗", @"fullscreen":@"当前浮窗全屏",
+             @"screenRecord":@"录屏", @"screenshot":@"截图", @"search":@"搜索应用", @"vpn":@"VPN",
+             @"respring":@"注销（重启 SpringBoard）", @"shelveFront":@"将前台应用放置在侧边",
+             @"brightness":@"亮度", @"volume":@"音量", @"torch":@"手电筒"}[action] ?: action;
 }
 static NSString *GSArcToolSymbol(NSString *action) {
     return @{@"restoreLast":@"arrow.uturn.backward", @"showShelf":@"square.stack.3d.up",
              @"hideAll":@"eye.slash", @"restoreAll":@"rectangle.stack", @"minimize":@"minus.rectangle",
-             @"fullscreen":@"arrow.up.left.and.arrow.down.right"}[action] ?: @"circle";
+             @"fullscreen":@"arrow.up.left.and.arrow.down.right",
+             @"screenRecord":@"record.circle", @"screenshot":@"camera.viewfinder", @"search":@"magnifyingglass",
+             @"vpn":@"lock.shield.fill", @"respring":@"arrow.clockwise", @"shelveFront":@"sidebar.right",
+             @"brightness":@"sun.max.fill", @"volume":@"speaker.wave.2.fill", @"torch":@"flashlight.on.fill"}[action] ?: @"circle";
 }
 static UIImage *GSArcAppIcon(NSString *bundle) {
     SEL selector = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
@@ -100,6 +111,10 @@ static NSString *GSArcFrontmostBundle(void) {
 @property CGFloat triggerSize;
 @property CGFloat edgeMargin;
 @property CGFloat sensitivity;
+@property BOOL rectangular;
+@property int firstRow;
+@property CGFloat iconSize;
+@property CGFloat spacing;
 @property (copy) NSArray<NSString *> *apps;
 @property (copy) NSArray<NSString *> *tools;
 @property (copy) NSArray<NSString *> *excluded;
@@ -117,10 +132,14 @@ static NSString *GSArcFrontmostBundle(void) {
     c.appLayers = (NSInteger)GSArcNumber(@"arcAppLayers", 2, 0, 4);
     c.toolLayers = (NSInteger)GSArcNumber(@"arcToolLayers", 1, 0, 3);
     c.hideDuringCapture = GSArcNumber(@"arcHideDuringCapture", 1, 0, 1) != 0;
-    c.useSystemGesture = GSArcNumber(@"arcUseSystemGesture", 1, 0, 1) != 0;
+    c.useSystemGesture = GSArcNumber(@"arcUseSystemGesture", 0, 0, 1) != 0;
+    c.rectangular = GSArcNumber(@"arcTriggerShape", 0, 0, 1) != 0;
+    c.firstRow = (int)GSArcNumber(@"arcFirstRow", 6, 4, 7);
+    c.iconSize = GSArcNumber(@"arcIconSize", 28, 20, 40);
+    c.spacing = GSArcNumber(@"arcIconSpacing", 0, 0, 12);
     c.apps = GSArcStrings(GSArcRead(@"arcApplications", @[]));
     c.excluded = GSArcStrings(GSArcRead(@"arcExcludedApps", @[]));
-    NSArray *tools = GSArcStrings(GSArcRead(@"arcTools", @[@"restoreLast", @"showShelf", @"hideAll", @"restoreAll"]));
+    NSArray *tools = GSArcStrings(GSArcRead(@"arcTools", @[@"screenRecord", @"screenshot", @"search", @"vpn", @"respring", @"shelveFront"]));
     NSMutableArray *supported = [NSMutableArray array];
     for (NSString *tool in tools) if ([GSArcToolActions() containsObject:tool]) [supported addObject:tool];
     c.tools = supported;
@@ -132,7 +151,9 @@ static NSString *GSArcFrontmostBundle(void) {
 @interface GSArcManager : NSObject
 @property (nonatomic, strong) GSArcConfiguration *configuration;
 @property (nonatomic, strong) GSArcSurfaceView *surface;
-@property (nonatomic) BOOL active;
+- (BOOL)arm:(GSArcGestureRecognizer *)gesture;
+- (GSArcPhase)move:(GSArcGestureRecognizer *)gesture;
+- (void)resetGesture:(GSArcGestureRecognizer *)gesture;
 - (void)reload;
 - (void)dismiss;
 - (BOOL)canUse;
@@ -154,6 +175,7 @@ static NSString *GSArcFrontmostBundle(void) {
 @implementation GSArcHotspotController
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeBottom; }
 @end
 
 @interface GSArcHotspotWindow : UIWindow @end
@@ -164,76 +186,99 @@ static NSString *GSArcFrontmostBundle(void) {
     UIView *root = self.rootViewController.view;
     return root && [root pointInside:[root convertPoint:point fromView:self] withEvent:event];
 }
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (![self pointInside:point withEvent:event]) return nil;
+    UIView *v = [super hitTest:point withEvent:event];
+    return v == self ? nil : v;
+}
 @end
 
+/* Keep a single layout in the manager. This view only consumes solved points. */
 @interface GSArcDialView : UIView
-@property GSArcGeometry geometry;
-@property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *rings;
-@property NSInteger selectedRing;
-@property NSInteger selectedSlot;
+- (void)populate:(NSArray<NSArray<NSDictionary *> *> *)rings layout:(const GSArcLayout *)layout;
+- (void)select:(GSArcHit)hit;
+- (void)showAdjustment:(double)value layout:(const GSArcLayout *)layout;
 @end
-static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
-    return CGPointMake(g.originX + (g.right ? -1 : 1) * cos(angle) * radius,
-                       g.originY - sin(angle) * radius);
+@implementation GSArcDialView {
+    UIVisualEffectView *_glass;
+    NSMutableDictionary<NSNumber *, UIImageView *> *_icons;
+    UIImageView *_selected;
+    CAShapeLayer *_track, *_fill;
 }
-@implementation GSArcDialView
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        self.opaque = NO; self.userInteractionEnabled = NO;
-        _selectedRing = _selectedSlot = -1;
-    }
-    return self;
+- (void)clearDial {
+    for (UIView *view in _icons.allValues) [view removeFromSuperview];
+    _icons = [NSMutableDictionary dictionary]; _selected = nil;
+    [_glass removeFromSuperview]; _glass = nil;
+    [_track removeFromSuperlayer]; _track = nil;
+    [_fill removeFromSuperlayer]; _fill = nil;
 }
-- (void)drawRect:(CGRect)rect {
-    GSArcGeometry g = self.geometry;
-    CGContextRef context = UIGraphicsGetCurrentContext();
-    if (!context || !g.ringCount) return;
-    CGPoint origin = CGPointMake(g.originX, g.originY);
-    for (int ring = 0; ring < g.ringCount; ring++) {
-        UIColor *color = ring < g.toolLayers ? [UIColor colorWithRed:.22 green:.17 blue:.12 alpha:.91]
-                                                  : [UIColor colorWithRed:.08 green:.14 blue:.22 alpha:.91];
-        CGContextSetStrokeColorWithColor(context, color.CGColor);
-        CGContextSetLineWidth(context, MAX(1, g.ringWidth - 2));
-        CGContextAddArc(context, origin.x, origin.y, g.deadRadius + (ring + .5) * g.ringWidth,
-                        g.right ? -M_PI : -M_PI_2, g.right ? -M_PI_2 : 0, 0);
-        CGContextStrokePath(context);
-        NSArray *items = ring < (int)self.rings.count ? self.rings[ring] : @[];
-        if (ring == self.selectedRing && self.selectedSlot >= 0 && self.selectedSlot < (NSInteger)items.count) {
-            double step = GS_ARC_HALF_PI / items.count;
-            double start = step * self.selectedSlot, end = start + step;
-            double inner = g.deadRadius + ring * g.ringWidth + 1, outer = inner + g.ringWidth - 2;
-            CGPoint p = GSArcPolar(g, inner, start);
-            CGContextMoveToPoint(context, p.x, p.y);
-            for (int i = 0; i <= 16; i++) {
-                p = GSArcPolar(g, outer, start + (end - start) * i / 16);
-                CGContextAddLineToPoint(context, p.x, p.y);
-            }
-            for (int i = 16; i >= 0; i--) {
-                p = GSArcPolar(g, inner, start + (end - start) * i / 16);
-                CGContextAddLineToPoint(context, p.x, p.y);
-            }
-            CGContextClosePath(context);
-            CGContextSetFillColorWithColor(context, [UIColor colorWithRed:.12 green:.52 blue:1 alpha:.85].CGColor);
-            CGContextFillPath(context);
-        }
-        [items enumerateObjectsUsingBlock:^(NSDictionary *item, NSUInteger index, BOOL *stop) {
-            GSArcPoint center = GSArcSlotCenter(g, ring, (int)index, (int)items.count);
-            double radius = g.deadRadius + (ring + .5) * g.ringWidth;
-            CGFloat size = MIN(g.iconSize, MAX(10, GS_ARC_HALF_PI * radius / MAX(1, items.count) - 7));
-            CGRect iconRect = CGRectMake(center.x - size / 2, center.y - size / 2, size, size);
+- (void)populate:(NSArray<NSArray<NSDictionary *> *> *)rings layout:(const GSArcLayout *)layout {
+    [self clearDial]; self.userInteractionEnabled = NO;
+    GSArcGeometry g = layout->geometry;
+    CGFloat outer = layout->outerRadius, inner = layout->deadRadius;
+    CGRect box = CGRectMake(g.originX - (g.right ? outer : 0), g.originY - outer, outer, outer);
+    _glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark]];
+    _glass.frame = box;
+    _glass.contentView.backgroundColor = [UIColor colorWithRed:.10 green:.21 blue:.35 alpha:.25];
+    CGPoint origin = CGPointMake(g.right ? outer : 0, outer);
+    CGFloat start = g.right ? -M_PI : -M_PI_2, end = start + M_PI_2;
+    UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:origin radius:outer startAngle:start endAngle:end clockwise:YES];
+    [path addArcWithCenter:origin radius:inner startAngle:end endAngle:start clockwise:NO]; [path closePath];
+    CAShapeLayer *mask = [CAShapeLayer layer]; mask.path = path.CGPath; mask.frame = _glass.bounds;
+    UIView *shape = [[UIView alloc] initWithFrame:_glass.bounds]; [shape.layer addSublayer:mask];
+    _glass.maskView = shape; [self addSubview:_glass];
+    CGFloat size = layout->diameter;
+    for (int i = 0; i < g.ringCount; i++) {
+        for (int j = 0; j < layout->counts[i]; j++) {
+            NSDictionary *item = rings[i][j];
             BOOL app = [item[@"kind"] isEqualToString:@"app"];
-            UIBezierPath *back = [UIBezierPath bezierPathWithRoundedRect:iconRect cornerRadius:size * .23];
-            [(app ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:.12]) setFill];
-            [back fill];
             UIImage *image = item[@"image"];
-            if (image) {
-                CGContextSaveGState(context); [back addClip];
-                CGRect drawRect = app ? iconRect : CGRectInset(iconRect, size * .18, size * .18);
-                [image drawInRect:drawRect];
-                CGContextRestoreGState(context);
+            UIImageView *view = [[UIImageView alloc] initWithImage:image];
+            view.bounds = CGRectMake(0, 0, size, size);
+            view.center = GSArcCGPoint(layout->centers[i][j]);
+            view.contentMode = UIViewContentModeScaleAspectFit;
+            if (!app) {
+                view.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:size * .46];
+                view.contentMode = UIViewContentModeCenter;
             }
-        }];
+            BOOL active = [item[@"kind"] isEqualToString:@"tool"] && GSDuckArcToolActive(item[@"value"]);
+            view.backgroundColor = app ? UIColor.whiteColor : (active ? UIColor.systemRedColor : [UIColor colorWithWhite:1 alpha:.13]);
+            view.layer.cornerRadius = app ? size * .24 : size / 2;
+            view.clipsToBounds = YES; [self addSubview:view];
+            _icons[@(i * GS_ARC_MAX_SLOTS + j)] = view;
+        }
     }
+}
+- (void)select:(GSArcHit)hit {
+    UIImageView *next = _icons[@(hit.ring * GS_ARC_MAX_SLOTS + hit.slot)];
+    if (_selected == next) return;
+    UIImageView *old = _selected; _selected = next;
+    if (next) [self bringSubviewToFront:next];
+    old.layer.borderWidth = 0; next.layer.borderColor = UIColor.systemCyanColor.CGColor;
+    next.layer.borderWidth = 2;
+    [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : .1 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        old.transform = CGAffineTransformIdentity;
+        next.transform = CGAffineTransformMakeScale(1.22, 1.22);
+    } completion:nil];
+}
+- (void)showAdjustment:(double)value layout:(const GSArcLayout *)layout {
+    if (!_track) {
+        [self clearDial];
+        GSArcGeometry g = layout->geometry;
+        CGFloat r = (layout->outerRadius + layout->deadRadius) * .5;
+        CGFloat a = GS_ARC_EDGE_ANGLE, b = M_PI_2 - a;
+        UIBezierPath *p = [UIBezierPath bezierPathWithArcCenter:CGPointMake(g.originX, g.originY) radius:r
+                         startAngle:g.right ? -M_PI + a : -a endAngle:g.right ? -M_PI + b : -b clockwise:g.right];
+        _track = [CAShapeLayer layer]; _fill = [CAShapeLayer layer];
+        for (CAShapeLayer *layer in @[_track, _fill]) {
+            layer.path = p.CGPath; layer.fillColor = UIColor.clearColor.CGColor;
+            layer.strokeColor = (layer == _fill ? UIColor.systemCyanColor : [UIColor colorWithWhite:.12 alpha:.8]).CGColor;
+            layer.lineWidth = layer == _fill ? 16 : 24; layer.lineCap = kCALineCapRound;
+            [self.layer addSublayer:layer];
+        }
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES]; _fill.strokeEnd = value; [CATransaction commit];
 }
 @end
 
@@ -242,7 +287,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
 @property (nonatomic, strong) UIVisualEffectView *hud;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *hintLabel;
-- (void)showTitle:(NSString *)title hint:(NSString *)hint geometry:(GSArcGeometry)g toast:(BOOL)toast;
+- (void)showTitle:(NSString *)title hint:(NSString *)hint radius:(CGFloat)outer right:(BOOL)right toast:(BOOL)toast;
 @end
 @implementation GSArcSurfaceView
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -263,17 +308,17 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     }
     return self;
 }
-- (void)showTitle:(NSString *)title hint:(NSString *)hint geometry:(GSArcGeometry)g toast:(BOOL)toast {
+- (void)showTitle:(NSString *)title hint:(NSString *)hint radius:(CGFloat)outer right:(BOOL)right toast:(BOOL)toast {
     self.titleLabel.text = title; self.hintLabel.text = hint; self.hud.hidden = NO;
     CGFloat width = MIN(360, MAX(120, self.bounds.size.width - 36));
     BOOL landscape = self.bounds.size.width > self.bounds.size.height * 1.2;
-    if (landscape && !toast) width = MIN(width, MAX(120, self.bounds.size.width - g.outerRadius - 50));
+    if (landscape && !toast) width = MIN(width, MAX(120, self.bounds.size.width - outer - 50));
     CGSize titleSize = [self.titleLabel sizeThatFits:CGSizeMake(width - 24, CGFLOAT_MAX)];
     CGSize hintSize = [self.hintLabel sizeThatFits:CGSizeMake(width - 24, CGFLOAT_MAX)];
     CGFloat height = titleSize.height + hintSize.height + 30;
     CGFloat x = (self.bounds.size.width - width) / 2;
-    CGFloat y = toast ? self.bounds.size.height * .32 : MAX(self.safeAreaInsets.top + 12, g.originY - g.outerRadius - height - 12);
-    if (landscape && !toast) { x = g.right ? self.safeAreaInsets.left + 16 : self.bounds.size.width - self.safeAreaInsets.right - width - 16; y = self.safeAreaInsets.top + 16; }
+    CGFloat y = toast ? self.bounds.size.height * .32 : MAX(self.safeAreaInsets.top + 12, (self.bounds.size.height - self.safeAreaInsets.bottom) - outer - height - 12);
+    if (landscape && !toast) { x = right ? self.safeAreaInsets.left + 16 : self.bounds.size.width - self.safeAreaInsets.right - width - 16; y = self.safeAreaInsets.top + 16; }
     y = MIN(y, MAX(self.safeAreaInsets.top, self.bounds.size.height - self.safeAreaInsets.bottom - height - 12));
     self.hud.frame = CGRectMake(x, y, width, height);
     self.titleLabel.frame = CGRectMake(12, 12, width - 24, titleSize.height);
@@ -305,57 +350,43 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
 @property (nonatomic) CGPoint currentPoint;
 @end
 @implementation GSArcGestureRecognizer {
-    CGPoint _startPoint;
     __weak UITouch *_trackedTouch;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (touch.type != UITouchTypeDirect || !self.manager.surface.window) return NO;
-    if (_trackedTouch) return YES; // a second finger will cancel, never commit
-    CGPoint point = [self.manager pointForTouch:touch];
-    GSArcGeometry geometry = [self.manager geometryForRight:self.right];
-    if (!GSArcContainsTrigger(geometry, point.x, point.y)) return NO;
-    return [self.manager acceptTouchAt:point right:self.right];
+    if (_trackedTouch) return YES;
+    return [self.manager acceptTouchAt:[self.manager pointForTouch:touch] right:self.right];
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (_trackedTouch || touches.count != 1 || event.allTouches.count != 1 || ![self.manager canUse]) {
-        self.state = self.state == UIGestureRecognizerStatePossible ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateCancelled;
-        return;
-    }
-    UITouch *touch = touches.anyObject;
-    self.currentPoint = _startPoint = [self.manager pointForTouch:touch];
-    if (![self.manager acceptTouchAt:_startPoint right:self.right]) { self.state = UIGestureRecognizerStateFailed; return; }
-    _trackedTouch = touch;
-}
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    UITouch *touch = _trackedTouch;
-    if (!touch || ![touches containsObject:touch]) return;
-    if (![self.manager canUse] || event.allTouches.count > 1) {
-        self.state = self.state == UIGestureRecognizerStatePossible ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateCancelled;
-        return;
-    }
-    self.currentPoint = [self.manager pointForTouch:touch];
-    CGFloat dx = (self.currentPoint.x - _startPoint.x) * (self.right ? -1 : 1);
-    CGFloat dy = _startPoint.y - self.currentPoint.y;
-    CGFloat threshold = GSArcClamp(12 / self.manager.configuration.sensitivity, 6, 24);
-    if (self.state == UIGestureRecognizerStatePossible) {
-        CGPoint hit = self.currentPoint;
-        if (!isfinite(hit.x) || !isfinite(hit.y) || dx < -6 || dy < -6) {
-            self.state = UIGestureRecognizerStateFailed;
-            return;
-        }
-        if (hypot(dx, dy) < threshold) return;
-        self.state = UIGestureRecognizerStateBegan;
-    } else self.state = UIGestureRecognizerStateChanged;
-}
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    if (![_trackedTouch isKindOfClass:UITouch.class] || ![touches containsObject:_trackedTouch]) return;
-    self.currentPoint = [self.manager pointForTouch:_trackedTouch];
-    self.state = self.state == UIGestureRecognizerStatePossible ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateEnded;
-}
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+- (void)abortTouch {
     self.state = self.state == UIGestureRecognizerStatePossible ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateCancelled;
 }
-- (void)reset { [super reset]; _trackedTouch = nil; self.currentPoint = CGPointZero; }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_trackedTouch || touches.count != 1 || event.allTouches.count > 1) { [self abortTouch]; return; }
+    _trackedTouch = touches.anyObject;
+    self.currentPoint = [self.manager pointForTouch:_trackedTouch];
+    if (![self.manager arm:self]) [self abortTouch];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_trackedTouch || ![touches containsObject:_trackedTouch]) return;
+    if (event.allTouches.count > 1) { [self abortTouch]; return; }
+    self.currentPoint = [self.manager pointForTouch:_trackedTouch];
+    GSArcPhase phase = [self.manager move:self];
+    if (phase == GSArcIdle) { [self abortTouch]; return; }
+    if (phase != GSArcArmed) self.state = self.state == UIGestureRecognizerStatePossible ?
+        UIGestureRecognizerStateBegan : UIGestureRecognizerStateChanged;
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (!_trackedTouch || ![touches containsObject:_trackedTouch]) return;
+    self.currentPoint = [self.manager pointForTouch:_trackedTouch];
+    if (self.state == UIGestureRecognizerStatePossible || event.allTouches.count > 1 || [self.manager move:self] == GSArcIdle)
+        [self abortTouch];
+    else self.state = UIGestureRecognizerStateEnded;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self abortTouch]; }
+- (void)reset {
+    [super reset]; _trackedTouch = nil;
+    [self.manager resetGesture:self];
+}
 @end
 
 @interface GSArcHotspotView : UIView
@@ -368,13 +399,14 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     return self;
 }
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    CGPoint p = [self convertPoint:point toView:self.window];
-    p = [self.window convertPoint:p toWindow:self.manager.surface.window];
-    p = [self.manager.surface convertPoint:p fromView:self.manager.surface.window];
+    if (!self.window || !self.manager.surface.window || !CGRectContainsPoint(self.bounds, point)) return NO;
+    id<UICoordinateSpace> fixed = UIScreen.mainScreen.fixedCoordinateSpace;
+    CGPoint p = [self convertPoint:point toCoordinateSpace:fixed];
+    p = [self.manager.surface convertPoint:p fromCoordinateSpace:fixed];
     return [self.manager acceptTouchAt:p right:self.right];
 }
 - (void)drawRect:(CGRect)rect {
-    CGFloat radius = MIN(16, MIN(self.bounds.size.width, self.bounds.size.height) - 2);
+    CGFloat radius = MIN(30, MIN(self.bounds.size.width, self.bounds.size.height) - 2);
     CGPoint center = CGPointMake(self.right ? self.bounds.size.width : 0, self.bounds.size.height);
     UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:center radius:radius
                          startAngle:self.right ? -M_PI + .16 : -M_PI_2 + .16
@@ -394,19 +426,20 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
 @property (nonatomic) GSArcGeometry currentGeometry;
 @property (nonatomic) NSInteger page;
 @property (nonatomic) NSInteger pageCount;
-@property (nonatomic) NSUInteger revision;
-@property (nonatomic) NSUInteger hoverRevision;
-@property (nonatomic) NSUInteger toastRevision;
-@property (nonatomic) BOOL dismissing;
+@property (nonatomic) NSInteger toolPage;
+@property (nonatomic) NSInteger toolPageCount;
+@property (nonatomic, weak) GSArcGestureRecognizer *owner;
+@property (nonatomic) BOOL refreshing;
 @property (nonatomic) BOOL layingOut;
-@property (nonatomic) BOOL needsMoveAfterPage;
-@property (nonatomic) CGPoint lastPoint;
-@property (nonatomic) CGPoint pageTurnPoint;
 @property (nonatomic) CGSize lastSize;
 @property (nonatomic) UIEdgeInsets lastInsets;
 @end
 
-@implementation GSArcManager
+@implementation GSArcManager {
+    GSArcInteraction _input;
+    GSArcLayout _layout;
+    double _level;
+}
 - (instancetype)init {
     if ((self = [super init])) {
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -424,8 +457,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
 }
 - (void)dealloc { [self.guardTimer invalidate]; [NSNotificationCenter.defaultCenter removeObserver:self]; }
 - (void)reload {
-    [self dismiss]; self.revision++;
-    self.configuration = [GSArcConfiguration read]; self.page = 0;
+    [self dismiss]; self.configuration = [GSArcConfiguration read];
     [self refreshAvailability];
 }
 - (BOOL)canUse {
@@ -443,49 +475,49 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     UIEdgeInsets safe = self.surface ? self.surface.safeAreaInsets : UIEdgeInsetsZero;
     GSArcConfiguration *c = self.configuration;
     return GSArcMakeGeometry(size.width, size.height, safe.left, safe.right, safe.top, safe.bottom,
-                             c.edgeMargin, c.triggerSize, c.sensitivity, (int)c.appLayers, (int)c.toolLayers, right);
+        c.edgeMargin, c.triggerSize, c.sensitivity, (int)c.appLayers, (int)c.toolLayers, right,
+        c.rectangular, c.firstRow, c.iconSize, c.spacing);
 }
 - (CGPoint)pointForTouch:(UITouch *)touch {
-    UIView *source = touch.window ?: self.gestures.firstObject.view;
-    if (!source || !self.drawingWindow) return CGPointMake(-1, -1);
+    UIView *source = touch.window ?: touch.view;
+    if (!source || !self.drawingWindow) return CGPointMake(NAN, NAN);
     CGPoint point = [touch locationInView:source];
     CGPoint fixed = [source convertPoint:point toCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
     return [self.surface convertPoint:fixed fromCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
 }
 - (BOOL)acceptTouchAt:(CGPoint)point right:(BOOL)right {
-    if (![self canUse] || !self.drawingWindow || self.drawingWindow.hidden) return NO;
+    if (!self.drawingWindow || self.drawingWindow.hidden) return NO;
     NSInteger side = self.configuration.side;
     if ((side == 0 && right) || (side == 1 && !right)) return NO;
-    if (!GSArcContainsTrigger([self geometryForRight:right], point.x, point.y)) return NO;
+    if (!GSArcContainsTrigger([self geometryForRight:right], point.x, point.y) || ![self canUse]) return NO;
     CGPoint fixed = [self.surface convertPoint:point toCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
     return !GSExternalKeyboardContainsFixedPoint(fixed);
 }
+- (UIWindowScene *)mainScene {
+    UIWindowScene *main = nil;
+    @try { main = GSArcGet(gsSceneManager(), @"windowScene"); }
+    @catch (__unused NSException *exception) {}
+    if ([main isKindOfClass:UIWindowScene.class] && main.screen == UIScreen.mainScreen &&
+        main.activationState != UISceneActivationStateUnattached) return main;
+    UIWindowScene *fallback = nil;
+    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+        if (![candidate isKindOfClass:UIWindowScene.class] || ((UIWindowScene *)candidate).screen != UIScreen.mainScreen) continue;
+        if (candidate.activationState == UISceneActivationStateForegroundActive) return (UIWindowScene *)candidate;
+        if (candidate.activationState == UISceneActivationStateForegroundInactive) fallback = (UIWindowScene *)candidate;
+    }
+    return fallback;
+}
 - (void)ensureWindows {
-    if (!self.configuration.enabled) return;
-    UIWindowScene *oldScene = self.drawingWindow.windowScene;
-    if (oldScene && ![UIApplication.sharedApplication.connectedScenes containsObject:oldScene]) {
+    UIWindowScene *scene = [self mainScene];
+    if (self.drawingWindow && self.drawingWindow.windowScene == scene) return;
+    if (self.drawingWindow) {
         [self dismiss]; self.drawingWindow.hidden = YES;
         for (GSArcGestureRecognizer *gesture in self.gestures) [gesture.view removeGestureRecognizer:gesture];
         for (UIWindow *window in self.hotspotWindows) window.hidden = YES;
         self.hotspotWindows = nil; self.gestures = nil; self.surface = nil; self.drawingWindow = nil;
     }
-    if (self.drawingWindow) return;
-    UIWindowScene *scene = nil;
-    for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
-        if (![candidate isKindOfClass:UIWindowScene.class] || ((UIWindowScene *)candidate).screen != UIScreen.mainScreen) continue;
-        if (candidate.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)candidate; break; }
-        if (candidate.activationState == UISceneActivationStateForegroundInactive) scene = (UIWindowScene *)candidate;
-    }
-    /* SpringBoard versions without an application UIWindowScene retain legacy
-     * system windows. Support that path without creating/making a scene key. */
-    if (!scene) for (UIWindow *window in UIApplication.sharedApplication.windows) {
-        if (window.screen == UIScreen.mainScreen && window.windowScene && window.windowScene.activationState != UISceneActivationStateUnattached) {
-            scene = window.windowScene; break;
-        }
-    }
-    if (!scene && !UIApplication.sharedApplication.windows.count) return; /* Retry after launch. */
-    self.drawingWindow = scene ? [[GSArcDrawingWindow alloc] initWithWindowScene:scene]
-                              : [[GSArcDrawingWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    if (!scene && !UIApplication.sharedApplication.windows.count) return;
+    self.drawingWindow = (GSArcDrawingWindow *)gsWindowWithScene(GSArcDrawingWindow.class, scene);
     self.drawingWindow.frame = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
     // Drawing only. Keep the dial readable above free windows (+20) and shelf
     // (+50) without intercepting hits or competing with system alert windows.
@@ -497,8 +529,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     self.surface = (GSArcSurfaceView *)controller.view;
     NSMutableArray *windows = [NSMutableArray array], *gestures = [NSMutableArray array];
     for (int right = 0; right < 2; right++) {
-        GSArcHotspotWindow *window = scene ? [[GSArcHotspotWindow alloc] initWithWindowScene:scene]
-                                            : [[GSArcHotspotWindow alloc] initWithFrame:CGRectZero];
+        GSArcHotspotWindow *window = (GSArcHotspotWindow *)gsWindowWithScene(GSArcHotspotWindow.class, scene);
         window.backgroundColor = UIColor.clearColor; window.windowLevel = UIWindowLevelStatusBar + 3;
         UIViewController *root = [GSArcHotspotController new];
         GSArcHotspotView *view = [[GSArcHotspotView alloc] initWithFrame:CGRectZero];
@@ -521,10 +552,10 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     }
     for (int right = 0; right < 2; right++) {
         GSArcGeometry g = [self geometryForRight:right];
-        CGRect rect = CGRectMake(g.originX - (right ? g.triggerSize : 0), g.originY - g.triggerSize,
+        CGRect rect = CGRectMake(right ? g.width - g.triggerSize : 0, g.height - g.triggerSize,
                                  g.triggerSize, g.triggerSize);
-        rect = [self.surface convertRect:rect toView:self.drawingWindow];
-        rect = [self.drawingWindow convertRect:rect toWindow:nil];
+        id<UICoordinateSpace> space = self.drawingWindow.windowScene.coordinateSpace ?: UIScreen.mainScreen.coordinateSpace;
+        rect = [self.surface convertRect:rect toCoordinateSpace:space];
         GSArcHotspotWindow *window = self.hotspotWindows[right];
         if (!CGRectEqualToRect(window.frame, rect)) window.frame = rect;
         [window.rootViewController.view setNeedsDisplay];
@@ -532,13 +563,19 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     self.layingOut = NO;
 }
 - (void)refreshAvailability {
+    if (self.refreshing) return;
+    self.refreshing = YES;
     BOOL usable = [self canUse];
     if (usable) [self ensureWindows];
-    if (!usable && (self.active || (self.surface && !self.surface.hud.hidden))) [self dismiss];
+    if (!usable && self.surface && !self.drawingWindow.hidden) [self dismiss];
+    // A system gesture view is not proof that the OS dispatches touches to
+    // it. Never replace independent input merely because this view exists.
     UIView *system = usable && self.configuration.useSystemGesture ? GSSystemGestureSurface() : nil;
     UIWindow *container = [system isKindOfClass:UIWindow.class] ? (UIWindow *)system : system.window;
-    if (!container || container.screen != UIScreen.mainScreen || system.hidden || !system.userInteractionEnabled)
-        system = nil;
+    if (!container || container.screen != UIScreen.mainScreen || CGRectIsEmpty(system.bounds)) system = nil;
+    for (UIView *v = system; v; v = v.superview) {
+        if (v.hidden || v.alpha <= .01 || !v.userInteractionEnabled) { system = nil; break; }
+    }
     self.drawingWindow.hidden = !usable;
     for (NSUInteger index = 0; index < self.hotspotWindows.count; index++) {
         BOOL sideEnabled = self.configuration.side == 2 || self.configuration.side == (NSInteger)index;
@@ -548,16 +585,16 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
         // draw only; both touch delays are off and a short tap never recognizes.
         UIView *recipient = usable && sideEnabled ? (system ?: marker.rootViewController.view) : nil;
         if (gesture.view != recipient) {
-            if (self.active) [self dismiss];
+            if (self.owner) [self dismiss];
             [gesture.view removeGestureRecognizer:gesture];
             if (recipient) [recipient addGestureRecognizer:gesture];
         }
         marker.userInteractionEnabled = usable && sideEnabled && !system;
         marker.hidden = !usable || !sideEnabled;
     }
-    // An exclusion list may need a fallback foreground-app check on OS versions
-    // without a change notification. No other idle state needs a repeating timer.
-    BOOL needsTimer = self.configuration.enabled && self.configuration.excluded.count && GSCanPresentFloatingUI();
+    // Retry early initialization as well as missing foreground notifications.
+    BOOL needsTimer = self.configuration.enabled && ((usable && !self.drawingWindow) ||
+        (self.configuration.excluded.count && GSCanPresentFloatingUI()));
     if (!needsTimer) { [self.guardTimer invalidate]; self.guardTimer = nil; }
     else if (!self.guardTimer) {
         __weak typeof(self) weakSelf = self;
@@ -568,6 +605,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
         [NSRunLoop.mainRunLoop addTimer:self.guardTimer forMode:NSRunLoopCommonModes];
     }
     if (usable) [self surfaceDidLayout];
+    self.refreshing = NO;
 }
 - (void)captureChanged:(NSNotification *)notification {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ [self captureChanged:notification]; }); return; }
@@ -614,151 +652,200 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
 - (void)buildRings {
     GSArcGeometry g = self.currentGeometry;
     NSMutableArray<NSMutableArray *> *rings = [NSMutableArray array];
-    for (int ring = 0; ring < g.ringCount; ring++) [rings addObject:[NSMutableArray array]];
-    NSMutableArray *tools = [NSMutableArray array];
-    for (NSString *action in self.configuration.tools) [tools addObject:[self itemWithKind:@"tool" value:action]];
-    [self distribute:tools into:rings start:0 layers:g.toolLayers reserveLast:0];
-    NSInteger capacity = 0;
-    for (int ring = g.toolLayers; ring < g.ringCount; ring++) capacity += GSArcRingCapacity(g, ring);
-    BOOL overflow = g.appLayers > 0 && (NSInteger)self.configuration.apps.count > capacity;
-    NSInteger pageSize = MAX(1, capacity - (overflow ? 2 : 0));
-    self.pageCount = g.appLayers ? MAX(1, (NSInteger)ceil((double)self.configuration.apps.count / pageSize)) : 1;
-    self.page = MAX(0, MIN(self.page, self.pageCount - 1));
-    NSMutableArray *apps = [NSMutableArray array];
-    if (g.appLayers) {
-        NSInteger start = self.page * pageSize, end = MIN((NSInteger)self.configuration.apps.count, start + pageSize);
-        for (NSInteger index = start; index < end; index++) [apps addObject:[self itemWithKind:@"app" value:self.configuration.apps[index]]];
-        [self distribute:apps into:rings start:g.toolLayers layers:g.appLayers reserveLast:overflow ? 2 : 0];
-        if (overflow) {
-            [rings.lastObject addObject:[self itemWithKind:@"page" value:@"previous"]];
-            [rings.lastObject addObject:[self itemWithKind:@"page" value:@"next"]];
+    for (int i = 0; i < g.ringCount; i++) [rings addObject:[NSMutableArray array]];
+    for (int tools = 1; tools >= 0; tools--) {
+        NSArray *values = tools ? self.configuration.tools : self.configuration.apps;
+        GSArcPage slice = GSArcSlice(g, tools, values.count, tools ? self.toolPage : self.page);
+        if (tools) self.toolPageCount = slice.pages; else self.pageCount = slice.pages;
+        NSInteger start = tools ? 0 : g.toolLayers, layers = tools ? g.toolLayers : g.appLayers;
+        if (!layers) continue;
+        NSMutableArray *items = [NSMutableArray array];
+        for (size_t i = 0; i < slice.count; i++)
+            [items addObject:[self itemWithKind:tools ? @"tool" : @"app" value:values[slice.start + i]]];
+        [self distribute:items into:rings start:start layers:layers reserveLast:slice.pages > 1 ? 2 : 0];
+        if (slice.pages > 1) {
+            [rings[start + layers - 1] addObject:[self itemWithKind:@"page" value:@"previous"]];
+            [rings[start + layers - 1] addObject:[self itemWithKind:@"page" value:@"next"]];
         }
     }
-    self.rings = rings; self.surface.dial.rings = rings; self.surface.dial.geometry = g;
-    self.surface.dial.selectedRing = self.surface.dial.selectedSlot = -1; self.selectedItem = nil;
-    [self.surface.dial setNeedsDisplay];
+    int counts[GS_ARC_MAX_RINGS] = {0};
+    for (int i = 0; i < g.ringCount; i++) counts[i] = (int)rings[i].count;
+    GSArcBuildLayout(&_layout, g, counts);
+    self.rings = rings; self.selectedItem = nil;
+    [self.surface.dial populate:self.rings layout:&_layout];
 }
 - (NSString *)baseHint {
-    if (!self.configuration.apps.count)
-        return @"尚未选择 App。请到 设置 → Duck 浮窗 → Arc 圆盘 → 选择应用；不会自动打开其他 App。";
-    if (!self.configuration.appLayers) return @"App 层已设为无；仅显示启用的工具层。回到圆心或滑出圆盘后松手取消。";
-    NSString *mode = @"自由浮窗";
-    if (self.pageCount > 1) return [NSString stringWithFormat:@"%@ · 第 %ld/%ld 页；在翻页箭头停留 0.7 秒，移到 App 后松手。", mode, (long)self.page + 1, (long)self.pageCount];
-    return [NSString stringWithFormat:@"%@ · 按方向和距离选中，松手打开；回到圆心或移出圆盘松手取消。", mode];
+    NSMutableArray *details = [NSMutableArray array];
+    if (self.toolPageCount > 1) [details addObject:[NSString stringWithFormat:@"工具 %ld/%ld", (long)self.toolPage+1, (long)self.toolPageCount]];
+    if (self.pageCount > 1) [details addObject:[NSString stringWithFormat:@"应用 %ld/%ld", (long)self.page+1, (long)self.pageCount]];
+    if (details.count) {
+        [details addObject:@"停留箭头 0.7 秒翻页，再移动选择。"];
+        return [details componentsJoinedByString:@" · "];
+    }
+    if (self.configuration.appLayers && !self.configuration.apps.count)
+        return @"尚未选择 App，请在 FloatDock → Arc 圆盘中选择应用。";
+    if (!self.configuration.appLayers && !self.configuration.tools.count) return @"请先在 Arc 圆盘中选择工具。";
+    return @"移到图标后松手执行，回到圆心或移出圆盘取消。";
 }
-- (void)updateSelection:(CGPoint)point allowPaging:(BOOL)allowPaging {
-    self.lastPoint = point;
-    if (self.needsMoveAfterPage) {
-        if (hypot(point.x - self.pageTurnPoint.x, point.y - self.pageTurnPoint.y) < 8) return;
-        self.needsMoveAfterPage = NO;
-    }
-    int counts[GS_ARC_MAX_RINGS] = {0};
-    for (NSUInteger index = 0; index < self.rings.count && index < GS_ARC_MAX_RINGS; index++) counts[index] = (int)self.rings[index].count;
-    GSArcHit hit = GSArcHitTest(self.currentGeometry, counts, point.x, point.y);
-    NSDictionary *item = hit.ring >= 0 ? self.rings[hit.ring][hit.slot] : nil;
-    BOOL changed = item != self.selectedItem;
-    if (changed) { self.hoverRevision++; self.selectedItem = item; }
-    self.surface.dial.selectedRing = hit.ring; self.surface.dial.selectedSlot = hit.slot;
-    [self.surface.dial setNeedsDisplay];
-    NSString *title = item[@"title"] ?: @"Arc 圆盘";
-    if (!self.configuration.appLayers && !self.configuration.toolLayers) title = @"App 和工具层均设为无";
-    [self.surface showTitle:title hint:[self baseHint] geometry:self.currentGeometry toast:NO];
-    if (changed && allowPaging && [item[@"kind"] isEqualToString:@"page"]) {
-        NSUInteger token = self.hoverRevision, revision = self.revision;
-        __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            GSArcManager *strongSelf = weakSelf;
-            if (!strongSelf || !strongSelf.active || strongSelf.revision != revision ||
-                strongSelf.hoverRevision != token || strongSelf.selectedItem != item || ![strongSelf canUse]) return;
-            NSInteger delta = [item[@"value"] isEqualToString:@"next"] ? 1 : -1;
-            strongSelf.page = (strongSelf.page + delta + strongSelf.pageCount) % strongSelf.pageCount;
-            strongSelf.hoverRevision++; [strongSelf buildRings];
-            strongSelf.needsMoveAfterPage = YES; strongSelf.pageTurnPoint = strongSelf.lastPoint;
-            [strongSelf.surface showTitle:@"已翻页，移向 App 后松手" hint:[strongSelf baseHint]
-                                geometry:strongSelf.currentGeometry toast:NO];
-            /* No selection survives a page turn: holding/releasing the arrow
-             * can never accidentally launch the app which replaced a slot. */
-        });
-    }
+- (void)preview:(NSString *)title hint:(NSString *)hint {
+    [self.surface showTitle:title hint:hint radius:_layout.outerRadius + self.configuration.edgeMargin
+                      right:self.currentGeometry.right toast:NO];
 }
 - (void)showToast:(NSString *)message {
-    if (![self canUse]) return;
+    if (![self canUse] || self.owner) return;
     self.surface.dial.hidden = YES;
-    NSUInteger token = ++self.toastRevision;
-    [self.surface showTitle:@"Duck 浮窗 · Arc" hint:message geometry:[self geometryForRight:NO] toast:YES];
-    __weak typeof(self) weakSelf = self;
+    unsigned long generation = _input.generation;
+    [self.surface showTitle:@"FloatDock · Arc" hint:message radius:0 right:NO toast:YES];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (weakSelf.toastRevision == token && !weakSelf.active) weakSelf.surface.hud.hidden = YES;
+        if (self->_input.generation == generation) self.surface.hud.hidden = YES;
     });
 }
+- (void)adjustAt:(CGPoint)p initial:(BOOL)initial {
+    if (_input.phase != GSArcAdjusting || (!initial && _input.requireMove)) return;
+    NSString *key = self.selectedItem[@"value"];
+    double next = initial ? 0 : GSArcFraction(self.currentGeometry, p.x, p.y, _level);
+    if (!initial) {
+        double steps = [key isEqualToString:@"torch"] ? 4 : 100;
+        next = round(next * steps) / steps;
+        if (fabs(next - _level) < .005) return;
+    }
+    if (![self canUse]) { [self dismiss]; return; }
+    if (!GSArcAccessTool(key, !initial, &next)) {
+        [self dismiss];
+        [self showToast:[NSString stringWithFormat:@"当前设备或系统不支持调节%@。", GSArcToolName(key)]];
+        return;
+    }
+    _level = next;
+    [self.surface.dial showAdjustment:_level layout:&_layout];
+    [self preview:[NSString stringWithFormat:@"%@ · %.0f%%", GSArcToolName(key), 100 * _level]
+             hint:@"沿弧向上增大，向下减小，松手结束。"];
+}
+- (void)fireHold:(unsigned long)token {
+    if (!self.owner || _input.hover != token) return;
+    if (![self canUse]) { [self dismiss]; return; }
+    CGPoint p = self.owner.currentPoint;
+    BOOL tools = _input.hit.ring < self.currentGeometry.toolLayers;
+    GSArcHold hold = GSArcFireHold(&_input, token, CACurrentMediaTime(), GSArcLocal(p));
+    if (hold == GSArcAdjustTool) [self adjustAt:p initial:YES];
+    if (hold == GSArcFlipPage) {
+        NSInteger delta = [self.selectedItem[@"value"] isEqualToString:@"next"] ? 1 : -1;
+        if (tools) self.toolPage = (self.toolPage + delta + self.toolPageCount) % self.toolPageCount;
+        else self.page = (self.page + delta + self.pageCount) % self.pageCount;
+        [self buildRings];
+        [self preview:@"已翻页，移向图标后松手" hint:[self baseHint]];
+    }
+}
+- (void)updateSelection:(CGPoint)point releasing:(BOOL)releasing {
+    if (_input.phase == GSArcAdjusting) { [self adjustAt:point initial:NO]; return; }
+    if (_input.phase != GSArcTracking || _input.requireMove) return;
+    GSArcHit hit = GSArcHitTest(&_layout, point.x, point.y);
+    NSDictionary *item = hit.ring >= 0 ? self.rings[hit.ring][hit.slot] : nil;
+    GSArcHold hold = GSArcNoHold;
+    if ([item[@"kind"] isEqualToString:@"page"]) hold = GSArcFlipPage;
+    if ([item[@"kind"] isEqualToString:@"tool"] && GSArcAdjustable(item[@"value"])) hold = GSArcAdjustTool;
+    if (!GSArcSelect(&_input, hit, hold, CACurrentMediaTime())) return;
+    self.selectedItem = item;
+    if (releasing) return;
+    [self.surface.dial select:hit];
+    NSString *hint = hold == GSArcAdjustTool ? @"停留 1 秒后沿弧滑动调节。" : [self baseHint];
+    if (self.configuration.hideDuringCapture && [item[@"kind"] isEqualToString:@"tool"] &&
+        [item[@"value"] isEqualToString:@"screenRecord"]) {
+        // Explain before the recording starts: once captured the overlay must stay hidden.
+        hint = @"已开启录屏时隐藏，开始后请从系统控制中心停止录屏。";
+    }
+    [self preview:item[@"title"] ?: @"Arc 圆盘" hint:hint];
+    if (hold != GSArcNoHold) {
+        unsigned long token = _input.hover;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(GSArcDelay(hold) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self fireHold:token]; });
+    }
+}
+- (void)performItem:(NSDictionary *)item at:(CGPoint)point generation:(unsigned long)generation {
+    if (!item || generation != _input.generation || ![self canUse]) return;
+    NSString *kind = item[@"kind"], *value = item[@"value"];
+    if ([kind isEqualToString:@"page"]) { [self showToast:@"在翻页箭头停留 0.7 秒，再移动到图标后松手。"]; return; }
+    BOOL app = [kind isEqualToString:@"app"];
+    if (!app && GSArcAdjustable(value)) { [self showToast:@"停留 1 秒后沿弧滑动调节。"]; return; }
+    if (!app && GSDuckArcPerform(value)) return;
+    GSPerformAction(app ? @"present" : value, app ? value : nil, point, ^(NSString *error) {
+        if (!error.length) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_input.generation == generation) [self showToast:error];
+        });
+    });
+}
+- (void)clearSurface {
+    GSArcDialView *dial = self.surface.dial;
+    [dial.layer removeAllAnimations]; dial.transform = CGAffineTransformIdentity;
+    dial.alpha = 1; dial.hidden = YES; self.surface.hud.hidden = YES;
+    [dial clearDial]; self.selectedItem = nil; self.rings = nil;
+}
+- (BOOL)arm:(GSArcGestureRecognizer *)gesture {
+    if (self.owner || ![self acceptTouchAt:gesture.currentPoint right:gesture.right]) return NO;
+    GSArcGeometry g = [self geometryForRight:gesture.right];
+    if (!GSArcBegin(&_input, g, GSArcLocal(gesture.currentPoint))) return NO;
+    self.owner = gesture; self.currentGeometry = g;
+    [self clearSurface]; // also invalidates an unfinished close animation on touch-down
+    return YES;
+}
+- (GSArcPhase)move:(GSArcGestureRecognizer *)gesture {
+    if (self.owner != gesture || ![self canUse]) return GSArcIdle;
+    return GSArcMove(&_input, self.currentGeometry, GSArcLocal(gesture.currentPoint));
+}
+- (void)resetGesture:(GSArcGestureRecognizer *)gesture {
+    if (self.owner != gesture) return;
+    self.owner = nil; GSArcCancel(&_input); [self clearSurface];
+}
 - (void)gestureChanged:(GSArcGestureRecognizer *)gesture {
-    if (self.dismissing) return;
+    if (self.owner != gesture) return;
+    if (![self canUse]) { [self dismiss]; return; }
     switch (gesture.state) {
         case UIGestureRecognizerStateBegan: {
-            if (![self canUse]) { [self dismiss]; return; }
-            self.dismissing = YES;
-            for (GSArcGestureRecognizer *other in self.gestures) if (other != gesture) other.enabled = NO;
-            self.dismissing = NO;
-            self.active = YES; self.toastRevision++; self.page = 0; self.needsMoveAfterPage = NO;
-            self.currentGeometry = [self geometryForRight:gesture.right];
-            [self buildRings]; self.surface.dial.hidden = NO;
-            [self updateSelection:gesture.currentPoint allowPaging:YES];
+            self.page = self.toolPage = 0; [self buildRings];
+            GSArcDialView *dial = self.surface.dial; dial.hidden = NO;
+            [self preview:@"Arc 圆盘" hint:[self baseHint]];
+            [self updateSelection:gesture.currentPoint releasing:NO];
             if (!UIAccessibilityIsReduceMotionEnabled()) {
-                self.surface.dial.alpha = 0;
-                self.surface.dial.transform = CGAffineTransformMakeTranslation(gesture.right ? 24 : -24, 24);
-                [UIView animateWithDuration:.16 animations:^{
-                    self.surface.dial.alpha = 1; self.surface.dial.transform = CGAffineTransformIdentity;
-                }];
+                dial.transform = CGAffineTransformMakeTranslation(gesture.right ? 14 : -14, 14);
+                [UIView animateWithDuration:.14 animations:^{ dial.transform = CGAffineTransformIdentity; }];
             }
             break;
         }
         case UIGestureRecognizerStateChanged:
-            if (![self canUse]) [self dismiss];
-            else if (self.active) [self updateSelection:gesture.currentPoint allowPaging:YES];
-            break;
+            [self updateSelection:gesture.currentPoint releasing:NO]; break;
         case UIGestureRecognizerStateEnded: {
-            if (!self.active) { [self dismiss]; return; }
-            /* Always resolve the release position; the page-turn movement
-             * guard keeps the replacement page from inheriting a selection. */
-            [self updateSelection:gesture.currentPoint allowPaging:NO];
-            NSDictionary *item = self.selectedItem;
-            CGPoint point = [self.surface convertPoint:gesture.currentPoint toView:self.drawingWindow];
-            point = [self.drawingWindow convertPoint:point toWindow:nil];
-            BOOL permitted = [self canUse];
-            [self dismiss]; NSUInteger revision = self.revision;
-            if (!permitted || !item) return;
-            NSString *kind = item[@"kind"], *value = item[@"value"];
-            if ([kind isEqualToString:@"page"]) { [self showToast:@"在翻页箭头停留 0.7 秒翻页，再移向应用后松手；松开箭头不会打开应用。"]; return; }
-            NSString *action = [kind isEqualToString:@"app"] ? @"present" : value;
-            NSString *bundle = [kind isEqualToString:@"app"] ? value : nil;
-            __weak typeof(self) weakSelf = self;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                GSArcManager *strongSelf = weakSelf;
-                if (!strongSelf || strongSelf.revision != revision || ![strongSelf canUse]) return;
-                GSPerformAction(action, bundle, point, ^(NSString *error) {
-                    if (!error.length) return;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (strongSelf.revision == revision && !strongSelf.active) [strongSelf showToast:error];
-                    });
+            [self updateSelection:gesture.currentPoint releasing:YES];
+            if (self.owner != gesture) return;
+            NSDictionary *item = GSArcFinish(&_input) ? self.selectedItem : nil;
+            unsigned long generation = _input.generation;
+            CGPoint point = [self.surface convertPoint:gesture.currentPoint toCoordinateSpace:UIScreen.mainScreen.coordinateSpace];
+            self.owner = nil; self.surface.hud.hidden = YES;
+            GSArcDialView *dial = self.surface.dial;
+            [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : .13 delay:0
+                options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+                dial.alpha = 0;
+                dial.transform = CGAffineTransformMakeTranslation(gesture.right ? 18 : -18, 18);
+            } completion:^(BOOL finished) {
+                if (generation != self->_input.generation) return;
+                [self clearSurface];
+                if (!finished || !item) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self performItem:item at:point generation:generation];
                 });
-            });
+            }];
             break;
         }
         case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed: [self dismiss]; break;
+        case UIGestureRecognizerStateFailed: [self resetGesture:gesture]; break;
         default: break;
     }
 }
 - (void)dismiss {
-    if (self.dismissing) return;
-    self.dismissing = YES; self.revision++; self.active = NO; self.hoverRevision++; self.toastRevision++; self.needsMoveAfterPage = NO;
-    for (GSArcGestureRecognizer *gesture in self.gestures) gesture.enabled = NO;
-    [self.surface.dial.layer removeAllAnimations];
-    self.surface.dial.alpha = 1; self.surface.dial.transform = CGAffineTransformIdentity;
-    self.surface.dial.hidden = YES; self.surface.hud.hidden = YES; self.selectedItem = nil;
-    self.rings = @[]; self.surface.dial.rings = @[];
-    for (GSArcGestureRecognizer *gesture in self.gestures) gesture.enabled = YES;
-    self.dismissing = NO;
+    GSArcGestureRecognizer *owner = self.owner;
+    self.owner = nil;
+    GSArcCancel(&_input);
+    owner.enabled = NO; owner.enabled = YES;
+    [self clearSurface];
 }
 @end
 
@@ -784,6 +871,10 @@ __attribute__((constructor)) static void GSArcInitialize(void) {
         static int lockToken;
         notify_register_dispatch("com.apple.springboard.lockstate", &lockToken, dispatch_get_main_queue(), ^(__unused int token) {
             [GSArcSharedManager dismiss]; [GSArcSharedManager refreshAvailability];
+            // Lock-state delivery may precede the lock manager updating its value.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                [GSArcSharedManager refreshAvailability];
+            });
         });
         // Opening an Arc window does not require a prior floating app. The
         // central initialization in GraceSplit04 creates the manager once.

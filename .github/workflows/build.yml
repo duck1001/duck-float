@@ -1,4 +1,4 @@
-name: Build Duck Float 0.0.2 (roothide)
+name: Build FloatDock 0.0.3 (roothide)
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: duck-float-roothide-${{ github.ref }}
+  group: floatdock-roothide-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
 
     steps:
-      - name: Checkout Duck Float sources
+      - name: Checkout FloatDock sources
         uses: actions/checkout@v4
 
       - name: Install macOS build tools
@@ -98,14 +98,14 @@ jobs:
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           mkdir -p artifacts
-          cp "$deb" artifacts/Duck-Float_0.0.2_roothide.deb
-          (cd artifacts && shasum -a 256 Duck-Float_0.0.2_roothide.deb > SHA256SUMS)
+          cp "$deb" artifacts/FloatDock_0.0.3_roothide.deb
+          (cd artifacts && shasum -a 256 FloatDock_0.0.3_roothide.deb > SHA256SUMS)
           cat artifacts/SHA256SUMS
 
       - name: Upload roothide deb
         uses: actions/upload-artifact@v4
         with:
-          name: duck-float-0.0.2-roothide
+          name: floatdock-0.0.3-roothide
           path: artifacts/
           if-no-files-found: error
           retention-days: 30

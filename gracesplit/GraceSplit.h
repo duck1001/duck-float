@@ -49,6 +49,8 @@
 @property (nonatomic, strong) id underLock;
 @property (nonatomic, assign) NSUInteger raisedAt;
 @property (nonatomic, strong) UIView * grabber;
+@property (nonatomic, strong) UIView *bottomClose;
+@property (nonatomic, assign) BOOL awaitingFirstFrame;
 @property (nonatomic, strong) NSLayoutConstraint * stripHeight;
 @property (nonatomic, strong) NSLayoutConstraint * dotsY;
 @property (nonatomic, strong) NSArray<UIView *> *duckCorners;
@@ -129,9 +131,6 @@
 @property (nonatomic, strong) UIView * shield;
 @property (nonatomic, strong) UIImageView * dots;
 @property (nonatomic, strong) UIImageView * badge;
-@property (nonatomic, strong) CALayer * ring;
-@property (nonatomic, strong) CAShapeLayer * ringMask;
-@property (nonatomic, strong) CAGradientLayer * ringGradient;
 @property (nonatomic, strong) UIView * controls;
 @property (nonatomic, assign) NSUInteger controlsSeq;
 @property (nonatomic, assign) double dotsBottom;
@@ -495,7 +494,6 @@ CGPoint gsPanGesturePoint(UIPanGestureRecognizer *gesture);
 CGPoint gsPanelAnchorPoint(_G573996df *item, double *size);
 NSString *gsPendingSplitPair(void);
 NSInteger gsPickOrientation(_G573996df *item, NSInteger hostOrientation);
-void gsPinchItem(_G573996df *item, NSString *bundleId, double *startScale, CGPoint *startSpot, double *anchorX, double *anchorY, CGPoint *startPoint, double *look, UIGestureRecognizer *gesture);
 BOOL gsPingTouchBridge(NSString *bundleId, BOOL force);
 void gsPingTouchBridgeAsync(NSString *bundleId);
 void gsPlaceSidebarWindow(CGRect frame, UIWindow *window, UIView *root);

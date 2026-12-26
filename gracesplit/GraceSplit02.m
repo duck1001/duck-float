@@ -1,4 +1,5 @@
 #import "GraceSplit.h"
+#import "GSScheduler.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <os/lock.h>
@@ -276,6 +277,7 @@ CGPoint gsInverseTransformPoint(NSString *bundleId, CGPoint point) {
 
 void GSDuckUpdateChrome(_G573996df *item) {
     item.dots.hidden = !gsDuckClassic;
+    item.bottomClose.userInteractionEnabled = gsDuckTapClose;
     if (!gsDuckClassic && !item.controls.hidden) gsSetControlsVisible(item, NO);
     for (NSUInteger i = 2; i < item.duckCorners.count; i++) {
         item.duckCorners[i].userInteractionEnabled = !gsDuckClassic;
@@ -306,7 +308,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
         CGFloat radius = round(gsDisplayCornerRadius() * scale * 10.0) / 10.0;
         item.clip.layer.cornerRadius = MAX(8.0, radius);
         item.clip.clipsToBounds = YES;
-        item.clip.backgroundColor = UIColor.systemBackgroundColor;
+        item.clip.backgroundColor = UIColor.clearColor;
         for (UIView *view in item.splitCaps) {
             [view removeFromSuperview];
         }
@@ -318,8 +320,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
     GSWindowLayout geom = gsWindowGeom(item.window);
     CGFloat hostWidth = geom.fields[0];
     CGFloat hostHeight = geom.fields[1];
-    CGAffineTransform hostTransform = CGAffineTransformMake(geom.fields[2], geom.fields[3], geom.fields[4],
-                                                            geom.fields[5], geom.fields[6], geom.fields[7]);
+    CGAffineTransform hostTransform = geom.transform;
     if (item.clip && item.sceneView && item.sceneView.superview != item.clip) {
         [item.clip insertSubview:item.sceneView atIndex:0];
     }
@@ -329,7 +330,11 @@ void gsLayoutFloatWindow(_G573996df *item) {
     BOOL landscape = orientation == 3 || orientation == 4;
     CGFloat contentWidth = landscape ? screen.height : screen.width;
     CGFloat contentHeight = landscape ? screen.width : screen.height;
-    CGFloat fit = MIN((hostWidth - 8.0) / contentWidth, (hostHeight - 64.0) / contentHeight);
+    CGFloat left = 4, right = 4;
+    GSScheduleInsets(geom, &left, &right);
+    CGFloat topInset = GSScheduleTopInset(geom);
+    CGFloat fit = MIN((hostWidth - left - right) / contentWidth,
+                      (hostHeight - topInset - 12.0) / contentHeight);
     CGFloat scale = MIN(MAX(wantScale, 0.25), MIN(fit, 0.7));
     item.scale = scale;
     scale = item.scale;
@@ -342,35 +347,26 @@ void gsLayoutFloatWindow(_G573996df *item) {
         CGFloat radius = round(item.scale * gsDisplayCornerRadius() * 10.0) / 10.0;
         item.clip.layer.cornerRadius = MAX(8.0, radius);
     }
-    CGPoint spot = item.spot;
-    CGFloat width = round(scale * contentWidth);
-    CGFloat halfWidth = width * 0.5;
-    CGFloat centerX = MAX(halfWidth + 4.0, hostWidth * spot.x);
-    centerX = MIN(hostWidth - halfWidth - 4.0, centerX);
-    spot = item.spot;
-    CGFloat height = round(scale * contentHeight);
-    CGFloat halfHeight = height * 0.5;
-    CGFloat centerY = MAX(halfHeight + 30.0, hostHeight * spot.y);
-    centerY = MIN(hostHeight - halfHeight - 12.0, centerY);
+    // Round the clip inward to physical pixels. Never expose systemBackground
+    // from a half-point gap between the hosted surface and the rounded clip.
+    CGFloat pixels = MAX(1, UIScreen.mainScreen.scale);
+    CGFloat width = floor(scale * contentWidth * pixels) / pixels;
+    CGFloat height = floor(scale * contentHeight * pixels) / pixels;
+    CGFloat halfWidth = width * .5, halfHeight = height * .5;
+    CGFloat centerX = GSFiniteClamp(hostWidth * item.spot.x, hostWidth * .5,
+                                    left + halfWidth, hostWidth - right - halfWidth);
+    CGFloat centerY = GSFiniteClamp(hostHeight * item.spot.y, hostHeight * .5,
+                                    halfHeight + topInset, hostHeight - halfHeight - 12);
     item.spot = CGPointMake(centerX / hostWidth, centerY / hostHeight);
-    CGSize applied = CGRectApplyAffineTransform(CGRectMake(0, 0, width, height), hostTransform).size;
-    item.window.frame = CGRectInset(CGRectMake(
-        round(hostTransform.tx + centerY * hostTransform.c +
-              centerX * hostTransform.a - applied.width * 0.5),
-        round(hostTransform.ty + centerY * hostTransform.d +
-              centerX * hostTransform.b - applied.height * 0.5),
-        applied.width, applied.height), -28.0, -28.0);
-    if (item.lift != 0 || item.bump.x != 0 || item.bump.y != 0) {
-        CGPoint bump = item.bump;
-        CGFloat lift = item.lift;
-        CGRect current = item.window.frame;
-        CGFloat dx = hostTransform.tx + (bump.y - lift) * hostTransform.c + bump.x * hostTransform.a;
-        CGFloat dy = hostTransform.ty + (bump.y - lift) * hostTransform.d + bump.x * hostTransform.b;
-        item.window.frame = CGRectOffset(current, round(dx), round(dy));
-    }
-    item.content.transform = CGAffineTransformIdentity;
+    CGSize applied = CGRectApplyAffineTransform(CGRectMake(0, 0, width, height), geom.snapped).size;
+    CGPoint center = CGPointApplyAffineTransform(CGPointMake(centerX + item.bump.x,
+                                    centerY + item.bump.y - item.lift), hostTransform);
+    center.x = round((center.x - applied.width * .5) * pixels) / pixels + applied.width * .5;
+    center.y = round((center.y - applied.height * .5) * pixels) / pixels + applied.height * .5;
+    item.window.bounds = CGRectMake(0, 0, applied.width + 56, applied.height + 56);
+    item.window.center = center;
     item.content.bounds = CGRectMake(0, 0, width, height);
-    item.sceneView.superview.frame = item.content.bounds;
+    item.clip.frame = item.content.bounds;
     BOOL locked = gsItemIsLocked(item);
     UIView *minimizeInner = item.minimizeButton.subviews.firstObject;
     if (!locked) {
@@ -396,7 +392,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
     CGFloat progress = MAX(0.0, (item.scale - 0.25) / 0.75);
     CGFloat controlsScale = MIN(MAX(ratio, 0.8), 1.3);
     item.controls.transform = CGAffineTransformMakeScale(controlsScale, controlsScale);
-    if (item.dotsScale > 0 && fabs(item.scale - item.dotsScale) > 0.0005) {
+    if (gsDuckClassic && item.dotsScale > 0 && fabs(item.scale - item.dotsScale) > 0.0005) {
         __weak _G573996df *weakItem = item;
         gsFadeDotsOut(item.dots, ^BOOL {
             return gsItemResizing(weakItem);
@@ -404,7 +400,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
     }
     item.dotsScale = item.scale;
     CGFloat dotSize = round(MIN(progress, 1.0) * 13.0 + 11.0);
-    if (item.dotSize != dotSize) {
+    if (gsDuckClassic && item.dotSize != dotSize) {
         item.dotSize = dotSize;
         item.dots.image = gsDotsImage(dotSize);
     }
@@ -415,14 +411,8 @@ void gsLayoutFloatWindow(_G573996df *item) {
         CGFloat length = i == 4 ? grip : (i % 2 ? grip + 8 : gripWidth);
         if (constraint.constant != length + 28) constraint.constant = length + 28;
     }
-    item.content.center = CGPointMake(width * 0.5 + 28.0, height * 0.5 + 28.0);
-    item.content.transform = gsLookTransform(width, height, item, hostTransform);
-    item.sceneView.transform = CGAffineTransformIdentity;
-    orientation = item.orientation;
-    screen = gsFixedSize();
-    landscape = orientation == 3 || orientation == 4;
-    contentWidth = landscape ? screen.height : screen.width;
-    contentHeight = landscape ? screen.width : screen.height;
+    item.content.center = CGPointMake(applied.width * .5 + 28, applied.height * .5 + 28);
+    item.content.transform = gsLookTransform(width, height, item, geom.snapped);
     item.sceneView.bounds = CGRectMake(0, 0, contentWidth, contentHeight);
     item.sceneView.center = CGPointMake(halfWidth, halfHeight);
     item.sceneView.transform = CGAffineTransformMakeScale(item.scale, item.scale);
@@ -448,9 +438,10 @@ void gsRefreshPanelCells(void) {
         if (!cell) {
             cell = [_Ga28eeb66 new];
             cell.item = item;
-            cell.layer.shadowOpacity = 0; // Sized and styled in gsLayoutSidebar.
+            cell.layer.shadowOpacity = 0;
+            cell.backgroundColor = UIColor.clearColor;
             UIView *clip = [UIView new];
-            clip.backgroundColor = UIColor.systemBackgroundColor;
+            clip.backgroundColor = UIColor.clearColor;
             clip.layer.cornerRadius = 16.0;
             clip.layer.cornerCurve = kCACornerCurveContinuous;
             clip.clipsToBounds = YES;
@@ -458,33 +449,11 @@ void gsRefreshPanelCells(void) {
             [cell addSubview:clip];
             cell.clip = clip;
             UIView *shield = [UIView new];
-            shield.backgroundColor = [UIColor colorWithWhite:0 alpha:0.00392156862745098];
+            shield.backgroundColor = UIColor.clearColor;
             shield.layer.cornerRadius = 16.0;
             shield.layer.cornerCurve = kCACornerCurveContinuous;
             [cell addSubview:shield];
             cell.shield = shield;
-            NSArray *colors = gsIconColors(item.iconImage);
-            CALayer *ring = [CALayer layer];
-            ring.opacity = 0.8;
-            CAGradientLayer *gradient = [CAGradientLayer layer];
-            gradient.type = kCAGradientLayerConic;
-            gradient.startPoint = CGPointMake(0.5, 0.5);
-            gradient.endPoint = CGPointMake(1.0, 0.5);
-            gradient.colors = @[(id)[colors[0] colorWithAlphaComponent:0.2].CGColor,
-                                (id)[colors[1] CGColor],
-                                (id)[colors[0] CGColor],
-                                (id)[colors[0] colorWithAlphaComponent:0.2].CGColor];
-            gradient.locations = @[@0, @0.45, @0.75, @1];
-            [ring addSublayer:gradient];
-            CAShapeLayer *mask = [CAShapeLayer layer];
-            mask.fillColor = NULL;
-            mask.strokeColor = UIColor.blackColor.CGColor;
-            mask.lineWidth = 3.0;
-            ring.mask = mask;
-            [clip.layer addSublayer:ring];
-            cell.ring = ring;
-            cell.ringMask = mask;
-            cell.ringGradient = gradient;
             UIImageView *dots = [[UIImageView alloc] initWithImage:gsDotsImage(11.0)];
             dots.tintColor = UIColor.systemGrayColor;
             dots.userInteractionEnabled = NO;
@@ -494,8 +463,6 @@ void gsRefreshPanelCells(void) {
             badge.layer.cornerRadius = 6.0;
             badge.layer.cornerCurve = kCACornerCurveContinuous;
             badge.clipsToBounds = YES;
-            badge.layer.borderWidth = 0.5;
-            badge.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.6].CGColor;
             badge.userInteractionEnabled = NO;
             [cell addSubview:badge];
             cell.badge = badge;
@@ -935,7 +902,7 @@ void gsOpenFloatWindow(CGPoint spot, NSString *bundleId, void (^done)(NSString *
         return;
     }
     if (!GSCanPresentFloatingUI()) {
-        if (done) done(@"当前无法显示浮窗，请先解锁并启用 Duck 浮窗");
+        if (done) done(@"当前无法显示浮窗，请先解锁并启用 FloatDock");
         return;
     }
     void (^finish)(NSString *) = ^(NSString *error) {
@@ -962,8 +929,9 @@ void gsOpenFloatWindow(CGPoint spot, NSString *bundleId, void (^done)(NSString *
         }
         if (item.window) {
             GSWindowLayout geom = gsWindowGeom(item.window);
-            item.spot = CGPointMake(spot.x / geom.fields[0], spot.y / geom.fields[1]);
             if (!item.minimized) {
+                if (item.splitRole) item.spot = CGPointMake(spot.x / geom.fields[0], spot.y / geom.fields[1]);
+                else GSRestoreFloatLayout(item);
                 gsLayoutFloatWindow(item);
             } else {
                 gsSetMinimized(bundleId, nil, nil, nil);
@@ -1305,6 +1273,7 @@ UIView *GSSystemGestureSurface(void) {
 }
 
 void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
+    item.awaitingFirstFrame = !item.splitRole && !gsSplitLaunchActive;
     item.sceneView = gsMakeSceneView(item);
     if (!item.sceneView || !GSCanPresentFloatingUI()) return;
     id scene = [gsSceneManager() windowScene];
@@ -1318,7 +1287,7 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     [window addSubview:content];
     item.content = content;
     UIView *clip = [UIView new];
-    clip.backgroundColor = UIColor.systemBackgroundColor;
+    clip.backgroundColor = UIColor.clearColor;
     clip.layer.cornerRadius = 16.0;
     clip.layer.cornerCurve = kCACornerCurveContinuous;
     clip.clipsToBounds = YES;
@@ -1347,18 +1316,6 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     dragTarget.block = (void (^)(void))^(UIGestureRecognizer *gesture) {
         gsDragItem(weakItem, bundleId, &dragStartPoint, &dragStartSpot, &dragFlag, gesture);
     };
-    __block double pinchStartScale = 0;
-    __block CGPoint pinchStartSpot = CGPointZero;
-    __block double pinchAnchorX = 0;
-    __block double pinchAnchorY = 0;
-    __block CGPoint pinchStartPoint = CGPointZero;
-    __block double pinchLook = 0;
-    _G61912705 *pinchTarget = [_G61912705 new];
-    pinchTarget.block = (void (^)(void))^(UIGestureRecognizer *gesture) {
-        gsPinchItem(weakItem, bundleId, &pinchStartScale, &pinchStartSpot, &pinchAnchorX,
-                  &pinchAnchorY, &pinchStartPoint, &pinchLook, gesture);
-    };
-    [item.targets addObject:pinchTarget];
     _G61912705 *minimizeTarget = [_G61912705 new];
     minimizeTarget.block = ^{
         gsMinimizeBundle(bundleId);
@@ -1376,11 +1333,11 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         if (!live.window || live.minimized || live.splitRole || live.resizing ||
             gsItemsByBundle[bundleId] != live || !GSCanPresentFloatingUI()) return;
         BOOL top = tap.view == live.grabber;
-        if (gsDuckClassic) { if (top) gsToggleControls(live); return; }
+        if (gsDuckClassic && top) { gsToggleControls(live); return; }
         if (!gsDuckTapClose) return;
         CGFloat w = CGRectGetWidth(live.content.bounds);
         CGFloat dx = fabs([tap locationInView:live.content].x - w * .5);
-        if (dx <= MIN(48, MAX(22, w * .17))) gsCloseBundle(bundleId);
+        if (!top || dx <= MIN(48, MAX(22, w * .17))) gsCloseBundle(bundleId);
     };
     [item.targets addObject:grabberTapTarget];
     _Ge4c26db8 *grabber = [_Ge4c26db8 new];
@@ -1518,31 +1475,21 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     item.ringGradient = gradient;
     UIView *grip0 = grips[0];
     UIView *grip1 = grips[1];
-    _Ge4c26db8 *pinchGrip = [_Ge4c26db8 new];
-    pinchGrip.translatesAutoresizingMaskIntoConstraints = NO;
-    pinchGrip.backgroundColor = [UIColor colorWithWhite:0 alpha:0.00392156862745098];
-    UIPanGestureRecognizer *bottomPan = [[UIPanGestureRecognizer alloc] initWithTarget:pinchTarget action:@selector(fire:)];
-    UITapGestureRecognizer *bottomTap = [[UITapGestureRecognizer alloc] initWithTarget:grabberTapTarget action:@selector(fire:)];
-    [bottomTap requireGestureRecognizerToFail:bottomPan];
-    [pinchGrip addGestureRecognizer:bottomPan];
-    [pinchGrip addGestureRecognizer:bottomTap];
-    [content addSubview:pinchGrip];
-    UIView *homeBar = [UIView new];
-    homeBar.translatesAutoresizingMaskIntoConstraints = NO;
-    homeBar.userInteractionEnabled = NO;
-    homeBar.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.75];
-    homeBar.layer.cornerRadius = 2.0;
-    homeBar.layer.borderWidth = 0.5;
-    homeBar.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
-    [content insertSubview:homeBar aboveSubview:overlay];
+    _Ge4c26db8 *bottomClose = [_Ge4c26db8 new];
+    bottomClose.translatesAutoresizingMaskIntoConstraints = NO;
+    bottomClose.backgroundColor = UIColor.clearColor;
+    bottomClose.userInteractionEnabled = gsDuckTapClose;
+    [bottomClose addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:grabberTapTarget action:@selector(fire:)]];
+    [content addSubview:bottomClose];
+    item.bottomClose = bottomClose;
     item.gripSizes = @[[grip0.widthAnchor constraintEqualToConstant:42.0],
                        [grip0.heightAnchor constraintEqualToConstant:42.0],
                        [grip1.widthAnchor constraintEqualToConstant:42.0],
                        [grip1.heightAnchor constraintEqualToConstant:42.0],
-                       [pinchGrip.heightAnchor constraintEqualToConstant:42.0]];
+                       [bottomClose.heightAnchor constraintEqualToConstant:42.0]];
     [NSLayoutConstraint activateConstraints:item.gripSizes];
     UIView *tr = grips[2], *tl = grips[3];
-    item.chrome = @[grabber, grip0, grip1, pinchGrip, homeBar, tr, tl];
+    item.chrome = @[grabber, grip0, grip1, bottomClose, tr, tl];
     [NSLayoutConstraint activateConstraints:@[
         [tr.topAnchor constraintEqualToAnchor:grabber.topAnchor],
         [tl.topAnchor constraintEqualToAnchor:grabber.topAnchor],
@@ -1553,6 +1500,12 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         [tr.heightAnchor constraintEqualToAnchor:grabber.heightAnchor],
         [tl.heightAnchor constraintEqualToAnchor:grabber.heightAnchor],
     ]];
+    NSLayoutConstraint *closeWidth = [bottomClose.widthAnchor constraintEqualToConstant:96];
+    closeWidth.priority = UILayoutPriorityDefaultHigh;
+    closeWidth.active = YES;
+    [content bringSubviewToFront:grabber];
+    for (UIView *corner in grips) [content bringSubviewToFront:corner];
+    [content bringSubviewToFront:controls];
     item.stripHeight = [grabber.heightAnchor constraintEqualToConstant:48.0];
     item.dotsY = [dots.centerYAnchor constraintEqualToAnchor:content.topAnchor constant:10.0];
     [NSLayoutConstraint activateConstraints:@[
@@ -1574,13 +1527,10 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         [grip0.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:28.0],
         [grip1.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:-28.0],
         [grip1.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:28.0],
-        [pinchGrip.leadingAnchor constraintEqualToAnchor:grip1.trailingAnchor],
-        [pinchGrip.trailingAnchor constraintEqualToAnchor:grip0.leadingAnchor],
-        [pinchGrip.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:28.0],
-        [homeBar.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
-        [homeBar.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-4.0],
-        [homeBar.widthAnchor constraintEqualToAnchor:content.widthAnchor multiplier:0.3],
-        [homeBar.heightAnchor constraintEqualToConstant:4.0],
+        [bottomClose.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        [bottomClose.widthAnchor constraintLessThanOrEqualToConstant:96],
+        [bottomClose.widthAnchor constraintLessThanOrEqualToAnchor:content.widthAnchor multiplier:.5],
+        [bottomClose.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:28.0],
     ]];
     item.wantScale = gsPrefFloatScale;
     GSWindowLayout geom = gsWindowGeom(window);
@@ -1623,6 +1573,8 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         } completion:nil];
         return;
     }
+    // Suppress the filled shadowPath (a gray rectangle behind a transparent
+    // scene) until the hosted window's opening transition has completed.
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     window.transform = reduceMotion ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.84, 0.84);
     window.alpha = 0;
@@ -1632,5 +1584,18 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
         animations:^{
             gsResetView(window);
-        } completion:nil];
+        } completion:^(__unused BOOL finished) {
+            _G573996df *live = weakItem;
+            if (!live || live.window != window || gsItemsByBundle[bundleId] != live) return;
+            live.awaitingFirstFrame = NO;
+            if (live.minimized || window.hidden || live.splitRole) return;
+            GSApplyFloatShadow(live);
+            if (!reduceMotion && window.layer.shadowOpacity > 0) {
+                CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+                fade.fromValue = @0;
+                fade.toValue = @(window.layer.shadowOpacity);
+                fade.duration = .12;
+                [window.layer addAnimation:fade forKey:@"fd.shadowIn"];
+            }
+        }];
 }

@@ -62,12 +62,13 @@ static BOOL GSExternalCanHitLiveHost(void);
     GSExternalKBChannels channels;
 }
 @property (nonatomic, weak) _G573996df *item;
+@property (nonatomic, weak) UIWindow *ownerWindow;
 @property (nonatomic, weak) id scene;
 @property (nonatomic, copy) NSString *sceneID;
 @property (nonatomic) pid_t pid;
 @property (nonatomic) uint64_t nonce, instance, lastCommit, reportAt, requestedAt, lastQueryAt, leaseAt;
-@property (nonatomic) BOOL verifiedFocus, needsPlacement;
-@property (nonatomic) CGRect lastRect, lastOverlayBounds;
+@property (nonatomic) BOOL verifiedFocus, needsAvoidance;
+@property (nonatomic) CGRect lastRect, lastOverlayBounds, stageSafeRect;
 @property (nonatomic) CGSize lastExtent;
 @property (nonatomic) UIEdgeInsets lastSafeArea;
 @property (nonatomic) NSInteger deviceOrientation, appOrientation;
@@ -148,7 +149,8 @@ static BOOL GSExternalUsable(_G573996df *item) {
 static BOOL GSExternalCanHitLiveHost(void) {
     GSExternalKeyboardSession *session = GSExternalSession;
     if (!NSThread.isMainThread || !session || !GSExternalUsable(session.item) ||
-        session.scene != session.item.scene || session.pid != (pid_t)[[session.item.app processState] pid] ||
+        session.ownerWindow != session.item.window || session.scene != session.item.scene ||
+        session.pid != (pid_t)[[session.item.app processState] pid] ||
         session.deviceOrientation != GSExternalDeviceOrientation(session.item) ||
         !GSExternalHasFocus(session)) return NO;
     GSExternalKBSample sample = {0};
@@ -158,16 +160,20 @@ static BOOL GSExternalCanHitLiveHost(void) {
 }
 
 static void GSExternalRestoreAvoidance(GSExternalKeyboardSession *session) {
-    _G573996df *item = session.item;
-    if (session.avoiding && item.window) {
-        // Do not overwrite a newer user/system layout if it has already replaced our overlay.
-        if (CGPointEqualToPoint(item.window.center, session.appliedCenter) &&
-            CGAffineTransformEqualToTransform(item.window.transform, session.appliedTransform)) {
-            item.window.transform = session.baseTransform;
-            item.window.center = session.baseCenter;
-        }
-    }
+    if (!session.avoiding) return;
     session.avoiding = NO;
+    UIWindow *window = session.ownerWindow;
+    if (!window) return;
+    // A transition may replace just the scale or just the position. Restore only
+    // the components still owned by us, never a replacement item's window.
+    if (CGAffineTransformEqualToTransform(window.transform, session.appliedTransform) &&
+        !CGAffineTransformEqualToTransform(session.baseTransform, session.appliedTransform)) {
+        window.transform = session.baseTransform;
+    }
+    if (CGPointEqualToPoint(window.center, session.appliedCenter) &&
+        !CGPointEqualToPoint(session.baseCenter, session.appliedCenter)) {
+        window.center = session.baseCenter;
+    }
 }
 
 static void GSExternalReturnHost(GSExternalKeyboardSession *session) {
@@ -420,7 +426,11 @@ static BOOL GSExternalPlaceHost(GSExternalKeyboardSession *session, GSExternalKB
         GSExternalStatus = @"internal/fallback: host changed; awaiting fresh source layout";
         return NO;
     }
+    // Cache inputs before unhiding the overlay: UIKit may update its insets on show.
+    session.lastOverlayBounds = session.overlay.bounds;
+    session.lastSafeArea = session.overlay.safeAreaInsets;
     CGRect safe = GSExternalConfigureStage(session);
+    session.stageSafeRect = safe;
     CGFloat availableWidth = MAX(1, safe.size.width - 16);
     CGFloat availableHeight = MIN(session.stage.bounds.size.height * 0.72, MAX(1, safe.size.height - 80));
     CGFloat scale = MIN(availableWidth / source.size.width, availableHeight / source.size.height);
@@ -462,10 +472,10 @@ static void GSExternalAvoid(GSExternalKeyboardSession *session) {
     CGAffineTransform inverse = CGAffineTransformInvert(orient);
     CGRect rect = [item.content convertRect:item.content.bounds toCoordinateSpace:fixed];
     rect = CGRectApplyAffineTransform(rect, inverse);
-    CGRect safe = GSExternalConfigureStage(session);
-    CGRect available = CGRectInset(safe, 8, 8);
+    CGRect available = CGRectInset(session.stageSafeRect, 8, 8);
     available.size.height = MIN(CGRectGetMaxY(available), CGRectGetMinY(session.dock) - 8) - available.origin.y;
-    if (rect.size.width < 1 || rect.size.height < 1 || available.size.width < 64 || available.size.height < 64) return;
+    if (rect.size.width < 1 || rect.size.height < 1 || available.size.width < 64 || available.size.height < 64 ||
+        CGRectContainsRect(available, rect)) return;
     CGFloat factor = MIN(1, MIN(available.size.width / rect.size.width, available.size.height / rect.size.height));
     if (factor < 0.25) return; // Refuse an unusably tiny temporary window.
     CGSize size = CGSizeMake(rect.size.width * factor, rect.size.height * factor);
@@ -485,7 +495,7 @@ static void GSExternalAvoid(GSExternalKeyboardSession *session) {
     id<UICoordinateSpace> space = window.windowScene ? window.windowScene.coordinateSpace : fixed;
     session.baseCenter = window.center;
     session.baseTransform = window.transform;
-    window.transform = CGAffineTransformConcat(session.baseTransform, CGAffineTransformMakeScale(factor, factor));
+    if (factor < 1) window.transform = CGAffineTransformConcat(session.baseTransform, CGAffineTransformMakeScale(factor, factor));
     window.center = [space convertPoint:destinationFixed fromCoordinateSpace:fixed];
     session.appliedCenter = window.center;
     session.appliedTransform = window.transform;
@@ -527,7 +537,7 @@ void GSKeyboardPreferencesChanged(void) {
             // Other pages also publish settingschanged. Do not disturb marked text
             // or move a live host just because a shadow or Arc slider changed.
             if (oldMode != GSExternalMode(session.item)) GSExternalRestoreHost(session);
-            session.needsPlacement = YES;
+            session.needsAvoidance = YES;
             GSKeyboardTick();
         }
     });
@@ -547,11 +557,13 @@ void GSKeyboardDidTouchItem(_G573996df *item) {
             return;
         }
         GSExternalKeyboardSession *session = GSExternalSession;
-        if (!session || session.item != item || session.scene != item.scene || session.pid != pid ||
+        if (!session || session.item != item || session.ownerWindow != item.window ||
+            session.scene != item.scene || session.pid != pid ||
             ![session.sceneID isEqualToString:identifier]) {
             GSExternalEnd(@"internal/requesting scene focus");
             session = [GSExternalKeyboardSession new];
             session.item = item;
+            session.ownerWindow = item.window;
             session.scene = item.scene;
             session.sceneID = identifier;
             session.pid = pid;
@@ -588,7 +600,7 @@ void GSKeyboardWillLayoutItem(_G573996df *item) {
         // Remove temporary avoidance BEFORE layout/persistence reads geometry. Ordinary
         // dragging/scaling does not detach the host repeatedly during a marked-text session.
         // Re-position once after a real app/window layout, not on each heartbeat.
-        session.needsPlacement = YES;
+        session.needsAvoidance = YES;
         GSExternalRestoreAvoidance(session);
         if (item.splitRole != 0 || session.appOrientation != item.orientation ||
             session.deviceOrientation != GSExternalDeviceOrientation(item)) {
@@ -629,7 +641,7 @@ void GSKeyboardTick(void) {
             GSExternalKeyboardSession *session = GSExternalSession;
             if (!session) break;
             _G573996df *item = session.item;
-            if (!GSExternalUsable(item) || session.scene != item.scene ||
+            if (!GSExternalUsable(item) || session.ownerWindow != item.window || session.scene != item.scene ||
                 ![GSExternalIdentifier(item.scene) isEqualToString:session.sceneID] ||
                 session.pid != (pid_t)[[item.app processState] pid]) {
                 GSExternalEnd(@"internal/owner scene or process generation changed");
@@ -708,30 +720,37 @@ void GSKeyboardTick(void) {
                 GSExternalStatus = @"internal/remeasuring source host after rotation";
                 break;
             }
-            // Heartbeats refresh only liveness. Avoid removing/reapplying the
-            // transform and allocating a new mask for every unchanged frame.
+            // Dragging changes the floating content, not the docked keyboard. Only
+            // rebuild the stage and its mask when the host or its geometry changed.
             GSExternalHostSnapshot *saved = session.snapshot;
-            if (saved && !session.needsPlacement && !rotated &&
+            BOOL hostUnchanged = saved && !rotated && !session.overlay.hidden &&
                 saved.host.superview == session.viewport && !saved.host.hidden &&
+                saved.host.layer.mask == saved.externalMask &&
                 CGRectEqualToRect(saved.host.bounds, saved.bounds) &&
                 CGAffineTransformEqualToTransform(saved.host.transform, saved.placedTransform) &&
                 CGPointEqualToPoint(saved.host.center, saved.placedCenter) &&
                 CGRectEqualToRect(sample.rect, session.lastRect) &&
                 CGSizeEqualToSize(sample.extent, session.lastExtent) &&
                 CGRectEqualToRect(session.overlay.bounds, session.lastOverlayBounds) &&
-                UIEdgeInsetsEqualToEdgeInsets(session.overlay.safeAreaInsets, session.lastSafeArea)) {
-                session.overlay.windowLevel = MAX(item.window.windowLevel + 1, UIWindowLevelStatusBar + 30);
-                break;
-            }
-            if (GSExternalAttachHost(session, sample) && GSExternalPlaceHost(session, sample)) {
+                UIEdgeInsetsEqualToEdgeInsets(session.overlay.safeAreaInsets, session.lastSafeArea);
+            if (hostUnchanged) {
+                UIWindowLevel level = MAX(item.window.windowLevel + 1, UIWindowLevelStatusBar + 30);
+                if (session.overlay.windowLevel != level) session.overlay.windowLevel = level;
+            } else {
+                if (!GSExternalAttachHost(session, sample) || !GSExternalPlaceHost(session, sample)) {
+                    GSExternalRestoreHost(session);
+                    break;
+                }
                 session.lastRect = sample.rect;
                 session.lastExtent = sample.extent;
-                session.lastOverlayBounds = session.overlay.bounds;
-                session.lastSafeArea = session.overlay.safeAreaInsets;
-                session.needsPlacement = item.resizing || item.throwing;
+                session.needsAvoidance = YES;
+            }
+            if (item.resizing || item.throwing) {
+                if (session.avoiding) GSExternalRestoreAvoidance(session);
+                session.needsAvoidance = YES; // Also handle gestures ending without a final layout.
+            } else if (session.needsAvoidance) {
+                session.needsAvoidance = NO;
                 GSExternalAvoid(session);
-            } else {
-                GSExternalRestoreHost(session);
             }
         } while (0);
         } @catch (__unused NSException *exception) {

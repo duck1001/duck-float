@@ -1,4 +1,6 @@
 #import "GSScheduler.h"
+#import "GSFloatFeatures.h"
+#import <CoreFoundation/CoreFoundation.h>
 #import <math.h>
 
 // One main-queue transaction: multiple demotions, one cell diff, one layout.
@@ -17,7 +19,9 @@ static GSRail GSMetrics(CGSize size) {
     gsScreenInsets(&safe, &status, &periphery);
     BOOL wide = size.width > size.height;
     CGFloat cutout = wide && safe.top > 28 ? safe.top : 0;
-    CGFloat top = wide ? (cutout ? 8 : MAX(8, safe.top + 4)) : MAX(40, safe.top + 6);
+    CGFloat requested = MIN(80, MAX(0, gsDuckNotch));
+    CGFloat top = wide ? (cutout ? 8 : MAX(8, safe.top + 4))
+                       : MAX(MAX(40, safe.top + 6), requested);
     CGFloat bottom = wide ? (safe.bottom > 0 ? 22 : 8) : MAX(16, safe.bottom + 4);
     NSInteger n = gsDuckCount ? MIN(8, MAX(2, gsDuckCount)) : 4;
     CGFloat available = size.height - top - bottom;
@@ -25,9 +29,50 @@ static GSRail GSMetrics(CGSize size) {
     CGFloat width = MIN(100, MAX(56, floor(size.width * .215)));
     CGFloat height = MAX(30, MIN(2 * width, floor((available - gap * (n - 1)) / n)));
     width = MIN(width, MAX(56, round(height * .68)));
-    return (GSRail){cutout + 6, top, width, height, gap, n};
+    CGFloat edge = cutout + 6;
+    if (wide) edge = MAX(edge, requested);
+    return (GSRail){edge, top, width, height, gap, n};
 }
 
+void GSScheduleInsets(GSWindowLayout host, CGFloat *left, CGFloat *right) {
+    if (!left || !right) return;
+    UIEdgeInsets safe = UIEdgeInsetsZero, periphery = UIEdgeInsetsZero;
+    double status = 0;
+    gsScreenInsets(&safe, &status, &periphery);
+    CGFloat requested = gsDuckSchedule ? MIN(80, MAX(0, gsDuckNotch)) : 4;
+    CGFloat l = 4, r = 4;
+    if (host.orientation == 3) r = MAX(r, requested);
+    else if (host.orientation == 4) l = MAX(l, requested);
+    *left = l;
+    *right = r;
+}
+
+CGFloat GSScheduleTopInset(GSWindowLayout host) {
+    UIEdgeInsets safe = UIEdgeInsetsZero, periphery = UIEdgeInsetsZero;
+    double status = 0;
+    gsScreenInsets(&safe, &status, &periphery);
+    if (!gsDuckSchedule || host.orientation == 3 || host.orientation == 4) return 30;
+    return MAX(30, MIN(80, MAX(0, gsDuckNotch)));
+}
+
+void GSScheduleSwitchSide(void) {
+    if (!gsDuckSchedule || !GSCanPresentFloatingUI()) return;
+    gsDuckRight = !gsDuckRight;
+    CFStringRef domain = CFSTR("com.duck.splitview");
+    CFPreferencesSetAppValue(CFSTR("duckRight"), gsDuckRight ? kCFBooleanTrue : kCFBooleanFalse, domain);
+    CFPreferencesAppSynchronize(domain);
+    if (gsPanel) {
+        gsPanel.right = gsDuckRight;
+        GSScheduleLayout(gsPanel);
+    }
+    _G573996df *main = nil;
+    for (_G573996df *item in gsItemsByBundle.allValues)
+        if (GSVisibleFloat(item) && (!main || item.raisedAt > main.raisedAt)) main = item;
+    if (main) {
+        GSSchedulePlaceMain(main);
+        gsLayoutFloatWindow(main);
+    }
+}
 static BOOL GSVisibleFloat(_G573996df *item) {
     return item.window && item.sceneView && item.scene && !item.window.hidden && item.window.alpha > .01 &&
            !item.minimized && !item.splitRole && !item.splitAway && !item.duckOpenCallbacks &&

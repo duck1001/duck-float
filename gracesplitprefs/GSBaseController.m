@@ -7,7 +7,7 @@
 }
 
 - (void)applyIconsToSpecifiers:(NSArray *)specifiers {
-    UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightRegular];
+    UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightRegular];
     for (PSSpecifier *specifier in specifiers) {
         NSString *symbol = [specifier propertyForKey:@"sfSymbol"];
         if (!symbol) {

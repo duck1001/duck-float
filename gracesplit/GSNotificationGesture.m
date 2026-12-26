@@ -1,5 +1,4 @@
-// Duck 浮窗 0.0.2 — notification banner adapter (SpringBoard only, ARC).
-// Integration, arbitration and device-test checklist are at the end of this file.
+// FloatDock 0.0.3 — notification banner adapter (SpringBoard only, ARC).
 #import "GraceSplit.h"
 #import "GSFloatFeatures.h"
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -7,9 +6,10 @@
 #import <objc/runtime.h>
 #import <math.h>
 #import <string.h>
+#import <notify.h>
 
 static CFStringRef const GSNPDomain = CFSTR("com.duck.splitview");
-static char GSNPRecognizerKey;
+static char GSNPRecognizerKey, GSNPBannerFlagKey;
 static NSInteger GSNPAction = 1;
 static CGFloat GSNPDistance = 72.0;
 static NSUInteger GSNPPreferencesGeneration;
@@ -54,11 +54,8 @@ static NSString *GSNPString(id value) {
     return [value isKindOfClass:NSString.class] && [value length] ? value : nil;
 }
 static BOOL GSNPAllowed(void) {
-    return NSThread.isMainThread && gsPrefEnabled && GSNPAction != 0 &&
-           !GSDeviceIsLocked() && GSCanPresentFloatingUI();
-}
-static NSInteger GSNPEffectiveAction(void) {
-    return GSNPAction == 2 && gsPrefFloatOnly ? 1 : GSNPAction;
+    // The shared gate already rejects an unknown or locked device.
+    return GSNPAction != 0 && GSCanPresentFloatingUI();
 }
 static void GSNPToast(NSString *text) {
     if (GSNPAllowed() && text.length) gsShowToast(text, 0, 3);
@@ -66,8 +63,7 @@ static void GSNPToast(NSString *text) {
 
 @interface GSNPNotificationTarget : NSObject
 @property (nonatomic, strong) id request;
-@property (nonatomic, strong) id defaultAction;
-@property (nonatomic, strong) id applicationProxy;
+@property (nonatomic, copy) NSString *actionId;
 @property (nonatomic, copy) NSString *bundleId;
 @property (nonatomic, copy) NSString *notificationId;
 @property (nonatomic, copy) NSURL *launchURL;
@@ -76,18 +72,31 @@ static void GSNPToast(NSString *text) {
 @end
 
 static id GSNPInstalledApplication(NSString *bundleId) {
-    if (!bundleId.length || [@[@"com.apple.springboard", @"com.apple.backboardd"]
-                            containsObject:bundleId]) return nil;
+    // Never pass the shared dispatcher's symbolic targets as bundle IDs.
+    if (!bundleId.length || [@[@"com.apple.springboard", @"com.apple.backboardd",
+                              @"current", @"last"] containsObject:bundleId]) return nil;
     Class cls = NSClassFromString(@"LSApplicationProxy");
     SEL selector = NSSelectorFromString(@"applicationProxyForIdentifier:");
     NSMethodSignature *signature = GSNPSignature(cls, selector, 3);
     const char *type = GSNPUnqualifiedType(signature.methodReturnType);
-    if (!type || *type != '@') return nil;
+    if (!type || *type != '@' || *GSNPUnqualifiedType([signature getArgumentTypeAtIndex:2]) != '@') return nil;
     id proxy = ((id (*)(id, SEL, id))objc_msgSend)(cls, selector, bundleId);
-    if (!GSNPTrue(proxy, @"isInstalled") || GSNPTrue(proxy, @"isPlaceholder") ||
-        GSNPTrue(proxy, @"isRestricted") || GSNPTrue(proxy, @"isLaunchProhibited")) return nil;
-    NSString *identifier = GSNPString(GSNPObject(proxy, @"applicationIdentifier"));
-    return [identifier isEqualToString:bundleId] ? proxy : nil;
+    if (!proxy || GSNPTrue(proxy, @"isPlaceholder") || GSNPTrue(proxy, @"isRestricted") ||
+        GSNPTrue(proxy, @"isLaunchProhibited")) return nil;
+    NSString *identifier = GSNPString(GSNPObject(proxy, @"bundleIdentifier")) ?:
+                           GSNPString(GSNPObject(proxy, @"applicationIdentifier"));
+    if (![identifier isEqualToString:bundleId]) return nil;
+    // A proxy alone isn't install proof. Never override an explicit negative.
+    BOOL installed = NO;
+    if (GSNPReadBool(proxy, @"isInstalled", &installed) || GSNPReadBool(proxy, @"installed", &installed))
+        return installed ? proxy : nil;
+    id workspace = GSNPObject(NSClassFromString(@"LSApplicationWorkspace"), @"defaultWorkspace");
+    selector = NSSelectorFromString(@"applicationIsInstalled:");
+    signature = GSNPSignature(workspace, selector, 3);
+    type = GSNPUnqualifiedType(signature.methodReturnType);
+    if (!type || (*type != 'B' && *type != 'c') ||
+        *GSNPUnqualifiedType([signature getArgumentTypeAtIndex:2]) != '@') return nil;
+    return ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, selector, bundleId) ? proxy : nil;
 }
 static NSURL *GSNPSafeLaunchURL(id action, id proxy) {
     id value = GSNPObject(action, @"launchURL");
@@ -106,8 +115,20 @@ static NSURL *GSNPSafeLaunchURL(id action, id proxy) {
     }
     return nil;
 }
+static id GSNPRequest(UIViewController *controller) {
+    // Some short looks are embedded in a notification controller which owns
+    // the request. Consult only the local NC controller chain, not the list.
+    Class owner = NSClassFromString(@"NCNotificationViewController");
+    Class banner = NSClassFromString(@"NCNotificationBannerViewController");
+    for (NSUInteger i = 0; controller && i < 4; ++i, controller = controller.parentViewController) {
+        if (i && ![controller isKindOfClass:owner] && ![controller isKindOfClass:banner]) break;
+        id request = GSNPObject(controller, @"notificationRequest");
+        if (request) return request;
+    }
+    return nil;
+}
 static GSNPNotificationTarget *GSNPTargetForController(UIViewController *controller) {
-    id request = GSNPObject(controller, @"notificationRequest");
+    id request = GSNPRequest(controller);
     Class requestClass = NSClassFromString(@"NCNotificationRequest");
     Class actionClass = NSClassFromString(@"NCNotificationAction");
     if (!requestClass || ![request isKindOfClass:requestClass]) return nil;
@@ -122,8 +143,7 @@ static GSNPNotificationTarget *GSNPTargetForController(UIViewController *control
     if (!proxy) return nil;
     GSNPNotificationTarget *target = [GSNPNotificationTarget new];
     target.request = request;
-    target.defaultAction = action;
-    target.applicationProxy = proxy;
+    target.actionId = GSNPString(GSNPObject(action, @"identifier"));
     target.bundleId = owner;
     target.notificationId = GSNPString(GSNPObject(request, @"notificationIdentifier"));
     target.launchURL = GSNPSafeLaunchURL(action, proxy);
@@ -134,23 +154,40 @@ static GSNPNotificationTarget *GSNPTargetForController(UIViewController *control
 static void GSNPAttach(UIView *look, UIViewController *controller);
 static void GSNPDetach(UIView *look);
 static void GSNPInstallHooks(void);
-static void GSNPPerform(GSNPNotificationTarget *target, NSInteger action, CGPoint point);
+static void GSNPPerform(GSNPNotificationTarget *target, CGPoint point);
 
 static UIViewController *GSNPControllerForLook(UIView *look) {
-    Class cls = NSClassFromString(@"NCNotificationShortLookViewController");
+    Class shortLook = NSClassFromString(@"NCNotificationShortLookViewController");
+    Class notification = NSClassFromString(@"NCNotificationViewController");
+    Class banner = NSClassFromString(@"NCNotificationBannerViewController");
     UIResponder *responder = look;
     for (NSUInteger i = 0; responder && i < 24; ++i, responder = responder.nextResponder) {
-        if (cls && [responder isKindOfClass:cls]) return (UIViewController *)responder;
+        if ([responder isKindOfClass:UIWindow.class]) break;
+        if ([responder isKindOfClass:UIViewController.class] &&
+            ([responder isKindOfClass:shortLook] || [responder isKindOfClass:notification] ||
+             [responder isKindOfClass:banner])) return (UIViewController *)responder;
     }
     return nil;
 }
-static BOOL GSNPLiveBanner(UIView *look, UIViewController *controller) {
+// Require positive banner evidence. Geometry, request destinations and the
+// short-look class alone cannot distinguish Notification Center cells.
+static BOOL GSNPBannerContext(UIView *look, UIViewController *controller) {
     Class cls = NSClassFromString(@"NCNotificationShortLookView");
-    if (!cls || ![look isKindOfClass:cls] || !GSNPTrue(look, @"_isBanner") ||
-        !controller || !controller.isViewLoaded || !look.window ||
-        look.window.hidden || look.hidden || look.alpha < 0.1 ||
-        look.window.screen != UIScreen.mainScreen ||
-        ![look isDescendantOfView:controller.view]) return NO;
+    UIView *root = controller.viewIfLoaded;
+    if (!cls || ![look isKindOfClass:cls] || !look.window || !root ||
+        [root isKindOfClass:UIWindow.class] || ![look isDescendantOfView:root]) return NO;
+    BOOL banner = NO;
+    if (GSNPReadBool(look, @"_isBanner", &banner) || GSNPReadBool(look, @"isBanner", &banner))
+        return banner;
+    NSNumber *marked = objc_getAssociatedObject(look, &GSNPBannerFlagKey);
+    if (marked) return marked.boolValue;
+    if (GSNPReadBool(controller, @"isBanner", &banner)) return banner;
+    Class host = NSClassFromString(@"NCNotificationBannerViewController");
+    return host && ([controller isKindOfClass:host] || [controller.parentViewController isKindOfClass:host]);
+}
+static BOOL GSNPLiveBanner(UIView *look, UIViewController *controller) {
+    if (!GSNPBannerContext(look, controller) || look.window.hidden || look.hidden || look.alpha < 0.1 ||
+        look.window.screen != UIScreen.mainScreen) return NO;
     UIWindowScene *scene = look.window.windowScene;
     if (scene && scene.activationState != UISceneActivationStateForegroundActive) return NO;
     if (controller.presentedViewController ||
@@ -158,13 +195,12 @@ static BOOL GSNPLiveBanner(UIView *look, UIViewController *controller) {
         GSNPTrue(controller, @"isLookStyleLongLook") ||
         GSNPTrue(controller, @"isCoalescedNotificationBundle") ||
         GSNPTrue(look, @"auxiliaryOptionsVisible")) return NO;
-    // A positive _isBanner, not the class name or a request's destination list,
-    // distinguishes the transient banner from Notification Center list cells.
     CGRect frame = [look convertRect:look.bounds toView:look.window];
-    return CGRectGetHeight(frame) >= 38 && CGRectGetHeight(frame) <= 300 &&
+    return CGRectIntersectsRect(frame, look.window.bounds) &&
+           CGRectGetHeight(frame) >= 38 && CGRectGetHeight(frame) <= 300 &&
            CGRectGetWidth(frame) >= 100 && CGRectGetMinY(frame) < 220;
 }
-static BOOL GSNPTouchIsReserved(UITouch *touch, UIView *look) {
+static BOOL GSNPTouchIsReserved(UITouch *touch, UIView *look, UIView *root) {
     if (touch.type != UITouchTypeDirect || touch.tapCount > 1) return NO;
     CGPoint p = [touch locationInView:look];
     CGRect bounds = look.bounds;
@@ -175,26 +211,35 @@ static BOOL GSNPTouchIsReserved(UITouch *touch, UIView *look) {
                               CGRectGetMaxY(bounds) - 24.0,
                               CGRectGetWidth(bounds) - inset * 2, 24.0);
     if (!CGRectContainsPoint(strip, p)) return NO;
+    // The hit may be the short look's grabber/overlay rather than a subview
+    // of the look. It must still belong to this controller at this position.
     UIView *view = touch.view;
     for (NSUInteger i = 0; view && i < 24; ++i, view = view.superview) {
         if ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UITextView.class]) return NO;
-        if (view == look) return YES;
+        if (view == root) return YES;
     }
     return NO;
 }
-// Bounded, local inspection only, once per touch. Never scan SpringBoard's UI.
-static NSArray<UIGestureRecognizer *> *GSNPLocalRecognizers(UIView *root) {
+// Follow only the actual hit path. The native pull pan may be on the banner
+// host above the short look, or there may be no UIKit pan at all. Do not
+// reserve siblings, scroll views, window recognizers or global edge gestures.
+static NSArray<UIGestureRecognizer *> *GSNPLocalRecognizers(UITouch *touch, UIView *root) {
     NSMutableArray *result = [NSMutableArray array];
-    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    for (NSUInteger i = 0; i < queue.count && i < 128; ++i) {
-        UIView *view = queue[i];
+    UIView *view = touch.view;
+    BOOL aboveRoot = NO;
+    for (NSUInteger i = 0; view && i < 32; ++i, view = view.superview) {
+        if ([view isKindOfClass:UIWindow.class] || [view isKindOfClass:UIScrollView.class]) break;
+        if (aboveRoot) {
+            NSString *name = NSStringFromClass(view.class);
+            BOOL bannerHost = [name hasPrefix:@"BNBanner"] || [name hasPrefix:@"BNContent"] ||
+                              [name hasPrefix:@"NCNotificationBanner"];
+            if (!bannerHost && (CGRectGetHeight(view.bounds) > 300 || !view.superview.superview)) break;
+        }
         for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
-            if (![result containsObject:gesture]) [result addObject:gesture];
+            if (gesture.enabled && ![gesture isKindOfClass:UIScreenEdgePanGestureRecognizer.class])
+                [result addObject:gesture];
         }
-        for (UIView *child in view.subviews) {
-            if (queue.count >= 128) break;
-            [queue addObject:child];
-        }
+        if (view == root) aboveRoot = YES;
     }
     return result;
 }
@@ -209,17 +254,15 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
 @property (nonatomic, weak) UIViewController *bannerController;
 @property (nonatomic, strong) GSNPNotificationTarget *notificationTarget;
 @property (nonatomic, copy) NSArray<UIGestureRecognizer *> *nativeRecognizers;
-@property (nonatomic, strong) NSMutableSet<UIGestureRecognizer *> *nativeReservations;
 @property (nonatomic, strong) UITouch *trackedTouch;
 @property (nonatomic) CGPoint startPoint;
 @property (nonatomic) CGPoint lastPoint;
 @property (nonatomic) NSTimeInterval startTime;
 @property (nonatomic) CGFloat distance;
-@property (nonatomic) NSInteger pullAction;
 @property (nonatomic) NSUInteger preferencesGeneration;
 @property (nonatomic) NSUInteger touchGeneration;
 @property (nonatomic) BOOL prepared;
-@property (nonatomic) BOOL nativePanDependencyConfirmed;
+@property (nonatomic) BOOL committed;
 @end
 
 @implementation GSNPPullGestureRecognizer
@@ -228,24 +271,25 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
     if (self) {
         self.delegate = self;
         self.name = @"Duck notification banner long pull";
-        self.cancelsTouchesInView = NO;
+        // Taps are released on lift as soon as we fail. Only a recognized
+        // long pull cancels delivery to the original hit view.
+        self.cancelsTouchesInView = YES;
         self.delaysTouchesBegan = NO;
-        self.delaysTouchesEnded = NO;
+        self.delaysTouchesEnded = YES;
         self.requiresExclusiveTouchType = YES;
         self.allowedTouchTypes = @[@(UITouchTypeDirect)];
     }
     return self;
 }
 - (BOOL)nativeRecognizer:(UIGestureRecognizer *)other {
-    // No dependencies on a window, Notification Center edge pan, or any view
-    // outside this one confirmed notification controller's subtree.
+    // Only a local pan or tap participating in this exact touch can wait.
     return other != self && [self.nativeRecognizers containsObject:other] &&
            ([other isKindOfClass:UIPanGestureRecognizer.class] ||
             [other isKindOfClass:UITapGestureRecognizer.class]);
 }
 - (BOOL)nativeHasAlreadyWon {
     for (UIGestureRecognizer *other in self.nativeRecognizers) {
-        if (other == self || !other.enabled || [self.nativeReservations containsObject:other]) continue;
+        if (other == self || !other.enabled) continue;
         if (other.state == UIGestureRecognizerStateBegan ||
             other.state == UIGestureRecognizerStateChanged ||
             other.state == UIGestureRecognizerStateRecognized) return YES;
@@ -256,42 +300,51 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
     if (!self.prepared || !GSNPAllowed() || GSNPBusy ||
         self.preferencesGeneration != GSNPPreferencesGeneration ||
         !GSNPLiveBanner(self.bannerLook, self.bannerController) || [self nativeHasAlreadyWon]) return NO;
-    id request = GSNPObject(self.bannerController, @"notificationRequest");
-    if (request != self.notificationTarget.request ||
-        GSNPObject(request, @"defaultAction") != self.notificationTarget.defaultAction) return NO;
+    GSNPNotificationTarget *target = self.notificationTarget;
+    id request = GSNPRequest(self.bannerController);
+    NSString *owner = GSNPString(GSNPObject(request, @"sectionIdentifier"));
+    if (![owner isEqualToString:target.bundleId]) return NO;
+    // Getters may return immutable copies. Match the same section and stable
+    // request ID; without an ID the original object is the only safe proof.
     NSString *identifier = GSNPString(GSNPObject(request, @"notificationIdentifier"));
-    return (!identifier && !self.notificationTarget.notificationId) ||
-           [identifier isEqualToString:self.notificationTarget.notificationId];
+    return identifier || target.notificationId ? [identifier isEqualToString:target.notificationId] :
+                                                 request == target.request;
+}
+- (BOOL)refreshTarget {
+    GSNPNotificationTarget *old = self.notificationTarget;
+    GSNPNotificationTarget *target = GSNPTargetForController(self.bannerController);
+    if (!target || ![target.bundleId isEqualToString:old.bundleId] ||
+        (target.notificationId || old.notificationId ? ![target.notificationId isEqualToString:old.notificationId] :
+                                                       target.request != old.request) ||
+        ((target.actionId || old.actionId) && ![target.actionId isEqualToString:old.actionId]) ||
+        ((target.launchURL || old.launchURL) && ![target.launchURL isEqual:old.launchURL])) return NO;
+    self.notificationTarget = target;
+    return YES;
 }
 - (void)failToSystem {
-    if (self.state == UIGestureRecognizerStatePossible) self.state = UIGestureRecognizerStateFailed;
+    BOOL active = self.prepared;
     self.prepared = NO;
     self.trackedTouch = nil;
     self.notificationTarget = nil;
+    self.nativeRecognizers = nil;
     ++self.touchGeneration;
+    if (active && self.state == UIGestureRecognizerStatePossible) self.state = UIGestureRecognizerStateFailed;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (self.prepared) { [self failToSystem]; return NO; }
     @try {
         if (!GSNPAllowed() || GSNPBusy ||
             !GSNPLiveBanner(self.bannerLook, self.bannerController) ||
-            !GSNPTouchIsReserved(touch, self.bannerLook)) return NO;
+            !GSNPTouchIsReserved(touch, self.bannerLook, self.view)) return NO;
         GSNPNotificationTarget *target = GSNPTargetForController(self.bannerController);
         if (!target) return NO; // Resolve BEFORE reserving even one native pan.
-        NSMutableArray *native = [GSNPLocalRecognizers(self.view) mutableCopy];
-        [native removeObjectIdenticalTo:self]; // Do not retain ourselves if UIKit rejects this touch.
+        NSMutableArray *native = [GSNPLocalRecognizers(touch, self.view) mutableCopy];
+        [native removeObjectIdenticalTo:self];
         self.nativeRecognizers = native;
-        self.nativeReservations = [NSMutableSet set];
-        self.nativePanDependencyConfirmed = NO;
-        BOOL hasNativePan = NO;
-        for (UIGestureRecognizer *other in self.nativeRecognizers) {
-            if (other.enabled && [other isKindOfClass:UIPanGestureRecognizer.class]) hasNativePan = YES;
-        }
-        if (!hasNativePan || [self nativeHasAlreadyWon]) return NO;
+        if ([self nativeHasAlreadyWon]) { self.nativeRecognizers = nil; return NO; }
         self.notificationTarget = target;
         self.preferencesGeneration = GSNPPreferencesGeneration;
         self.distance = GSNPDistance;
-        self.pullAction = GSNPEffectiveAction();
         self.prepared = YES;
         return YES;
     } @catch (__unused NSException *exception) { [self failToSystem]; return NO; }
@@ -299,12 +352,9 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
 // Dynamic dependencies, not requireGestureRecognizerToFail: modifications to
 // Apple's recognizers. Outside our preflighted strip these both return NO.
 - (BOOL)shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
-    BOOL reserve = self.prepared && [self nativeRecognizer:other];
-    if (reserve) {
-        [self.nativeReservations addObject:other];
-        if ([other isKindOfClass:UIPanGestureRecognizer.class]) self.nativePanDependencyConfirmed = YES;
-    }
-    return reserve;
+    // UIKit need not ask this question when no competing pan participates.
+    // The callback is an arbitration policy, never a recognition prerequisite.
+    return self.prepared && [self nativeRecognizer:other];
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture
         shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
@@ -361,14 +411,12 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     @try {
         if (![touches containsObject:self.trackedTouch] || ![self updateTouch:self.trackedTouch] ||
-            !self.nativePanDependencyConfirmed ||
-            self.lastPoint.y - self.startPoint.y < self.distance ||
-            !GSNPTrue(self.notificationTarget.applicationProxy, @"isInstalled")) {
+            self.lastPoint.y - self.startPoint.y < self.distance || ![self refreshTarget]) {
             [self failToSystem]; return;
         }
         // Commit only on lift. Reversing before lift, cancellation, preview or
         // any failed preflight leaves the original notification untouched.
-        self.cancelsTouchesInView = YES;
+        ++self.touchGeneration;
         self.state = UIGestureRecognizerStateRecognized;
     } @catch (__unused NSException *exception) { [self failToSystem]; }
 }
@@ -382,17 +430,14 @@ static CGPoint GSNPScreenPoint(UITouch *touch, UIView *look) {
     self.trackedTouch = nil;
     self.notificationTarget = nil;
     self.nativeRecognizers = nil;
-    self.nativeReservations = nil;
-    self.nativePanDependencyConfirmed = NO;
-    self.cancelsTouchesInView = NO;
+    self.committed = NO;
 }
 - (void)duckNotificationPullRecognized:(UIGestureRecognizer *)gesture {
     @try {
-        if (self.state != UIGestureRecognizerStateRecognized || ![self sessionIsValid]) return;
-        GSNPNotificationTarget *target = self.notificationTarget;
-        NSInteger action = self.pullAction;
-        if (action == 2 && gsPrefFloatOnly) action = 1;
-        GSNPPerform(target, action, self.lastPoint);
+        if (gesture != self || self.committed || self.state != UIGestureRecognizerStateRecognized ||
+            ![self sessionIsValid]) return;
+        self.committed = YES;
+        GSNPPerform(self.notificationTarget, self.lastPoint);
     } @catch (__unused NSException *exception) {
         // Never synthesize a tap or execute a default notification response.
     }
@@ -410,7 +455,9 @@ static void GSNPDetach(UIView *look) {
 static void GSNPAttach(UIView *look, UIViewController *controller) {
     if (!NSThread.isMainThread || !look) return;
     if (!controller) controller = GSNPControllerForLook(look);
-    if (!GSNPLiveBanner(look, controller)) { GSNPDetach(look); return; }
+    // didMoveToWindow often precedes layout, activation and the entrance
+    // animation. Check visibility only at touch time, not at installation.
+    if (!GSNPBannerContext(look, controller)) { GSNPDetach(look); return; }
     UIView *root = controller.viewIfLoaded;
     GSNPPullGestureRecognizer *existing = objc_getAssociatedObject(look, &GSNPRecognizerKey);
     if (existing && existing.view == root && existing.bannerController == controller) return;
@@ -424,26 +471,25 @@ static void GSNPAttach(UIView *look, UIViewController *controller) {
     [GSNPRecognizers addObject:gesture];
 }
 
-static void GSNPPerform(GSNPNotificationTarget *target, NSInteger action, CGPoint point) {
-    if (!GSNPAllowed() || GSNPBusy || !target.bundleId.length || action == 0) return;
+static void GSNPPerform(GSNPNotificationTarget *target, CGPoint point) {
+    if (!GSNPAllowed() || GSNPBusy || !target.bundleId.length) return;
     GSNPBusy = YES;
     NSUInteger operation = ++GSNPOperationGeneration;
     NSUInteger preferences = GSNPPreferencesGeneration;
     // The shared dispatcher restores/minimize-recovers an existing window.
-    // Its split path also goes through present; no raw duplicate window launch.
     __block BOOL completed = NO;
     void (^completion)(NSString *) = ^(NSString *error) {
         if (operation != GSNPOperationGeneration || completed) return;
         completed = YES;
         if (error.length) {
             GSNPBusy = NO;
-            GSNPToast(@"Duck 浮窗：打开失败，原通知仍保留，请用系统方式打开");
+            GSNPToast(@"FloatDock：打开失败，原通知仍保留，请用系统方式打开");
             return;
         }
         if (preferences != GSNPPreferencesGeneration || !GSNPAllowed()) { GSNPBusy = NO; return; }
         if (!target.launchURL) {
             GSNPBusy = NO;
-            GSNPToast(@"Duck 浮窗：仅打开或恢复 App，未转送通知会话；原通知仍可点击");
+            GSNPToast(@"FloatDock：仅打开或恢复 App，未转送通知会话；原通知仍可点击");
             return;
         }
         NSString *bundle = [target.bundleId copy];
@@ -470,29 +516,25 @@ static void GSNPPerform(GSNPNotificationTarget *target, NSInteger action, CGPoin
                 if (operation != GSNPOperationGeneration) return;
                 GSNPBusy = NO;
                 if (!allowed) return;
-                if (!delivered) GSNPToast(@"Duck 浮窗：通知链接未投递；仅恢复 App，原通知仍可点击");
+                if (!delivered) GSNPToast(@"FloatDock：通知链接未投递；仅恢复 App，原通知仍可点击");
             });
         });
     };
-    // Bound the entire chain, not just one cold launch: up to two scene waits
-    // (12 s each), a home transition and one background URL handoff (5 s).
-    int64_t timeout = action == 2 ? 36LL : 23LL;
+    // One scene wait, home transition and one bounded URL handoff.
+    int64_t timeout = 23LL;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (operation != GSNPOperationGeneration || !GSNPBusy) return;
         GSNPBusy = NO;
         ++GSNPOperationGeneration; // A late callback must not dispatch a second URL.
-        GSNPToast(@"Duck 浮窗：打开超时，原通知仍保留；不会重试或自动全屏打开");
+        GSNPToast(@"FloatDock：打开超时，原通知仍保留；不会重试或自动全屏打开");
     });
     @try {
-        if (action == 2 && !gsPrefFloatOnly)
-            GSPerformAction(@"split", target.bundleId, point, completion);
-        else
-            GSPerformAction(@"present", target.bundleId, point, completion);
+        GSPerformAction(@"present", target.bundleId, point, completion);
     } @catch (__unused NSException *exception) {
         if (operation == GSNPOperationGeneration) {
             GSNPBusy = NO;
             ++GSNPOperationGeneration;
-            GSNPToast(@"Duck 浮窗：打开失败，原通知仍保留，请用系统方式打开");
+            GSNPToast(@"FloatDock：打开失败，原通知仍保留，请用系统方式打开");
         }
     }
 }
@@ -528,13 +570,24 @@ static BOOL GSNPInstallHook(Class cls, SEL selector, IMP replacement, IMP *origi
 static void GSNPLookDidMoveToWindow(UIView *self, SEL selector) {
     if (GSNPOrigDidMove) ((void (*)(id, SEL))GSNPOrigDidMove)(self, selector);
     @try {
-        if (self.window) GSNPAttach(self, nil);
-        else GSNPDetach(self);
+        if (!self.window) { GSNPDetach(self); return; }
+        GSNPAttach(self, nil);
+        if (!objc_getAssociatedObject(self, &GSNPRecognizerKey)) {
+            // One bounded retry after the responder chain has been linked.
+            __weak UIView *weakLook = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIView *look = weakLook;
+                if (!look.window || objc_getAssociatedObject(look, &GSNPRecognizerKey)) return;
+                @try { GSNPAttach(look, nil); }
+                @catch (__unused NSException *exception) { GSNPDetach(look); }
+            });
+        }
     } @catch (__unused NSException *exception) { GSNPDetach(self); }
 }
 static void GSNPLookSetBanner(UIView *self, SEL selector, BOOL banner) {
     if (GSNPOrigSetBanner) ((void (*)(id, SEL, BOOL))GSNPOrigSetBanner)(self, selector, banner);
     @try {
+        objc_setAssociatedObject(self, &GSNPBannerFlagKey, @(banner), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (banner && self.window) GSNPAttach(self, nil);
         else if (!banner) GSNPDetach(self);
     } @catch (__unused NSException *exception) { GSNPDetach(self); }
@@ -542,8 +595,24 @@ static void GSNPLookSetBanner(UIView *self, SEL selector, BOOL banner) {
 static void GSNPControllerDidAppear(UIViewController *self, SEL selector, BOOL animated) {
     if (GSNPOrigDidAppear) ((void (*)(id, SEL, BOOL))GSNPOrigDidAppear)(self, selector, animated);
     @try {
+        Class cls = NSClassFromString(@"NCNotificationShortLookView");
+        UIView *root = self.viewIfLoaded;
+        if (!cls || !root) return;
         id look = GSNPObject(self, @"_notificationShortLookViewIfLoaded");
-        if ([look isKindOfClass:UIView.class]) GSNPAttach(look, self);
+        if ([look isKindOfClass:cls] && [look isDescendantOfView:root]) {
+            GSNPAttach(look, self);
+            return;
+        }
+        // Private getter optional: search only this short-look controller.
+        NSMutableArray<UIView *> *views = [NSMutableArray arrayWithObject:root];
+        for (NSUInteger i = 0; i < views.count; ++i) {
+            UIView *candidate = views[i];
+            if ([candidate isKindOfClass:cls]) { GSNPAttach(candidate, self); break; }
+            for (UIView *child in candidate.subviews) {
+                if (views.count >= 48) break;
+                [views addObject:child];
+            }
+        }
     } @catch (__unused NSException *exception) { /* Missing ABI: leave native. */ }
 }
 static void GSNPInstallHooks(void) {
@@ -552,6 +621,13 @@ static void GSNPInstallHooks(void) {
     GSNPInstallHook(look, @selector(didMoveToWindow), (IMP)GSNPLookDidMoveToWindow, &GSNPOrigDidMove, NO);
     GSNPInstallHook(look, NSSelectorFromString(@"_setBanner:"), (IMP)GSNPLookSetBanner, &GSNPOrigSetBanner, YES);
     GSNPInstallHook(controller, @selector(viewDidAppear:), (IMP)GSNPControllerDidAppear, &GSNPOrigDidAppear, YES);
+}
+
+static void GSNPInvalidate(void) {
+    ++GSNPPreferencesGeneration;
+    ++GSNPOperationGeneration;
+    GSNPBusy = NO;
+    for (GSNPPullGestureRecognizer *gesture in GSNPRecognizers.allObjects) [gesture failToSystem];
 }
 
 void GSNotificationPreferencesChanged(void) {
@@ -564,22 +640,25 @@ void GSNotificationPreferencesChanged(void) {
     id distanceValue = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("notificationPullDistance"), GSNPDomain));
     double action = [actionValue isKindOfClass:NSNumber.class] ? [actionValue doubleValue] : 1.0;
     double distance = [distanceValue isKindOfClass:NSNumber.class] ? [distanceValue doubleValue] : 72.0;
-    NSInteger nextAction = isfinite(action) && action >= 0 && action <= 2 && floor(action) == action ? (NSInteger)action : 1;
+    // The retired action 2 and the default both mean free float; 0 stays native.
+    NSInteger nextAction = action == 0 ? 0 : 1;
     CGFloat nextDistance = isfinite(distance) ? MIN(180.0, MAX(36.0, distance)) : 72.0;
-    static BOOL lastEnabled, lastFloatOnly;
+    static BOOL lastEnabled;
+    static dispatch_once_t observeLock;
+    dispatch_once(&observeLock, ^{
+        static int lockToken;
+        notify_register_dispatch("com.apple.springboard.lockstate", &lockToken,
+            dispatch_get_main_queue(), ^(__unused int token) { GSNPInvalidate(); });
+    });
     if (GSNPPreferencesGeneration && nextAction == GSNPAction && nextDistance == GSNPDistance &&
-        lastEnabled == gsPrefEnabled && lastFloatOnly == gsPrefFloatOnly) {
+        lastEnabled == gsPrefEnabled) {
         GSNPInstallHooks();
         return; // Other preference pages must not invalidate an in-flight URL delivery.
     }
     GSNPAction = nextAction;
     GSNPDistance = nextDistance;
     lastEnabled = gsPrefEnabled;
-    lastFloatOnly = gsPrefFloatOnly;
-    ++GSNPPreferencesGeneration;
-    ++GSNPOperationGeneration;
-    GSNPBusy = NO;
-    for (GSNPPullGestureRecognizer *gesture in GSNPRecognizers.allObjects) [gesture failToSystem];
+    GSNPInvalidate();
     // Idempotent, event-driven retry in case the notification framework was
     // not loaded during our constructor. No global layout hook or polling.
     GSNPInstallHooks();
@@ -596,103 +675,3 @@ __attribute__((constructor)) static void GSNPInitialize(void) {
             }];
     });
 }
-
-/*
- INTEGRATION / ACCEPTANCE NOTES — Duck 浮窗 0.0.2
-
- - This is the only implementation file owned by the notification adapter.
-   The existing .m wildcard in the gracesplit directory picks it up; do not add a second copy.
-   It imports GSFloatFeatures.h and implements GSNotificationPreferencesChanged.
-   The parent owns gsPrefFloatOnly (default YES), enabled, old bannerPair
-   (default NO), the preference UI and the shared present/split dispatcher.
-   Preference domain and Darwin notification are com.duck.splitview and
-   com.duck.splitview.settingschanged. Keys:
-     notificationPullAction: 0 native / 1 free float (default) / 2 vertical split.
-     notificationPullDistance: default 72 pt, clamped to 36...180 pt.
-   Pure-float mode converts 2 to 1 both at preflight and at commit. No dependency
-   on bannerPair, and no notification action execution is hooked or replaced.
-
- - Deliberate arbitration: start with ONE direct finger on the bottom-center
-   24 pt of a confirmed transient banner, excluding the side 44 pt (or 18% on
-   narrower banners), buttons, text inputs, a notification stack and long look.
-   Move down >=12 pt within 0.28 s, stay within max(18 pt, 0.55*dy) horizontally,
-   and lift within 1.05 s with net dy >= configured threshold. No velocity-only
-   trigger. Reversing below threshold before lift fails to native. Recognition
-   is on lift, never when the finger merely crosses the threshold.
-
- - Only that controller subtree's native UIPan/UITap recognizers dynamically
-   wait for this recognizer to fail, and only after an installed target has
-   been resolved. Touch delivery isn't delayed. A short release/failure frees
-   the native pending pan/tap; its animation can therefore start late inside
-   the reserved strip. Native long-press and unknown/ancestor recognizers are
-   NOT made to wait and can win; if they have begun we do not open anything.
-   No simultaneous native-open + floating-open chain, no synthetic/replayed
-   touch, no disabling/re-enabling Apple's recognizers. Native gestures outside
-   the strip are unchanged. A system recognizer outside the local subtree may
-   legitimately win even a long pull; we never force-cancel it.
-
- - Fail open to native: disabled/0, locked/unavailable SpringBoard UI, wrong
-   screen/scene, Notification Center (positive _isBanner is REQUIRED), expanded
-   preview/quick reply/actions, UIControl/UITextView, multiple/indirect touches,
-   sideways/up/slow/cancelled/short/reversed pull, changed/reused notification,
-   no app request/default action, non-app/cross-app/destructive action,
-   absent LSApplicationProxy/install proof, no native local pan, or no observed
-   dynamic pan failure dependency. No system
-   default response is executed to guess the app AFTER consuming a pull.
-   A failure after recognition cannot resurrect a touch stream: show an error,
-   leave the notification intact, and let the next native interaction retry.
-
- - Request fidelity is BEST EFFORT, NOT a full notification-response adapter.
-   Read NCNotificationRequest.sectionIdentifier / notificationIdentifier /
-   defaultAction and NCNotificationAction.launchBundleID / launchURL. Resolve
-   installed owner before arbitration. Never mine arbitrary userInfo for URLs.
-   Successful present restores an existing window. If defaultAction supplies a
-   safe URL, deliver it ONCE to that explicit bundle via the existing suspended
-   gsOpenURLInBackground helper, off main. No bulletin response, UN default
-   action, native banner tap or action runner is executed, so there is no second
-   intentional full-screen activation. No clear/read/dismiss side effect either.
-   Without a usable URL, the visible toast explicitly says only the App/home/
-   previous page was opened/restored, not the conversation. Keep the original
-   notification as the fidelity-preserving system fallback. App-specific payload
-   responses, action identifiers, marking-read and content-extension state are
-   NOT preserved. Even successful URL IPC does not prove navigation succeeded.
-
- - Runtime/private API risks to VERIFY ON AN iOS 17 DEVICE, not assumptions:
-   Named NCNotificationShortLookView[_isBanner, _setBanner:, didMoveToWindow]
-   and NCNotificationShortLookViewController[viewDidAppear:,
-   _notificationShortLookViewIfLoaded, notificationRequest] are documented in
-   public runtime header dumps, not guaranteed across every iOS 17 point release.
-   UIKit headers are absent from the iOS 17 simulator dump; do NOT claim device
-   validation from it. Missing classes/accessors/ABI safely mean native-only.
-   Sources: github.com/nst/iOS-Runtime-Headers (UserNotificationsUIKit.framework),
-   github.com/matbrik/iOS17-Runtime-Headers (NCNotificationRequest/Action in
-   UserNotificationsKit.framework; LSApplicationProxy in CoreServices.framework).
-   No alternate class names are guessed, and no binary strings are decoded.
-   Dynamic failure relationships and native pending pans require actual-device
-   validation (short-pull catch-up, long-press, interruption, and late private
-   pan installation). An extension preview or ancestor recognizer may win first.
-   The existing background-URL API requests suspended activation but cannot
-   guarantee that an app/OS won't foreground a scene or ignore its link. Never
-   run a native default-response chain as an additional fallback. A lock after
-   URL IPC is queued cannot revoke that IPC; guards run before every dispatch.
-   Hook chaining preserves the previous IMP and never mutates a superclass's
-   inherited method, but a later third-party swizzle can still supersede a hook.
-   No automatic retry, full UI scan, high-frequency polling or build-time work.
-
- - DEVICE CHECKLIST (NOT RUN; no compilation/installation/device access):
-   1. Body tap, short bottom-strip pull, long hold, text/quick reply, all action
-      buttons, swipe-up dismissal and Notification Center scrolling stay native.
-   2. One long bottom-strip pull opens the correct app exactly once; a second
-      pull restores its existing/minimized window. Reverse/cancel/multitouch
-      opens nothing. Repeat while banner/request is replaced or disappears.
-   3. Test 0/1/2, 36/72/180 pt, malformed preferences and live preference changes;
-      2 with floatOnly YES must be free float, never a split. Old bannerPair OFF
-      must not auto-pair a normal tap; that separate behavior is parent-owned.
-   4. Lock before/during pull, preview already open, Face ID, Always-On, rotation,
-      different scene, expanded group, no app installed and third-party gesture
-      tweaks must fall back safely. Unsupported exact classes: native-only.
-   5. Test a notification WITH a declared launchURL, one with payload-only chat
-      data and one with no default launch action. Confirm best-effort URL vs
-      explicit App-only toast; native tap is still available. Test IPC failure,
-      timeout and app refusal, and verify no second window/full-screen launch.
-*/

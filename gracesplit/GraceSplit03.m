@@ -318,8 +318,7 @@ layoutItems:
                 BOOL changed = orientation != item.orientation;
                 if (layout.orientation != hostSeen || changed) GSKeyboardWillLayoutItem(item);
                 item.orientation = orientation;
-                if (!item.splitRole && gsDuckSchedule) GSSchedulePlaceMain(item);
-                else if (!item.splitRole && layout.orientation != hostSeen) GSRestoreFloatLayout(item);
+                if (!item.splitRole && layout.orientation != hostSeen) GSRestoreFloatLayout(item);
                 if (changed) {
                     gsApplyOrientation(item);
                 }
@@ -381,7 +380,7 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
             return;
         }
         GSKeyboardWillMinimizeItem(item);
-        GSSaveFloatLayout(item);
+        [window.layer removeAnimationForKey:@"fd.shadowIn"];
     }
     if (!item.controls.hidden) {
         gsSetControlsVisible(item, NO);
@@ -402,6 +401,8 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
         [window.layer removeAllAnimations];
         window.transform = CGAffineTransformIdentity;
         window.alpha = 1;
+        item.awaitingFirstFrame = NO;
+        if (freeRestore) GSRestoreFloatLayout(item);
         if (scheduled) {
             window.hidden = NO; // Explicit restore only; rotation of a preview must not foreground it.
             NSInteger orientation = gsPickOrientation(item, gsWindowGeom(window).orientation);
@@ -409,8 +410,12 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
                 item.orientation = orientation;
                 gsApplyOrientation(item);
             }
+            // The source can still be in a rail cell while rotation was skipped.
+            // Always reattach even if the original cell disappeared during a reload.
+            if (item.sceneView.superview != item.clip) [item.clip insertSubview:item.sceneView atIndex:0];
             if (item.raisedAt && item.raisedAt == gsRaiseSeq) GSScheduleRaised(item);
             else gsRaiseItem(item);
+            if (item.sceneView.superview != item.clip || CGRectIsEmpty(item.content.bounds)) gsLayoutFloatWindow(item);
         } else {
             gsLayoutFloatWindow(item);
             window.hidden = NO;
@@ -499,8 +504,6 @@ void gsCloseItem(_G573996df *item, BOOL background) {
     }
     // Restore the live keyboard while the scene and its original parent still exist.
     GSKeyboardWillRemoveItem(item);
-    if (item.window && !item.splitRole && !item.minimized && !item.window.hidden &&
-        !item.throwing && !item.duckOpenCallbacks) GSSaveFloatLayout(item);
     if (item.splitRole != 0) {
         gsTeardownSplit(!gsSplitGestureArmed);
     }

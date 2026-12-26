@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SB = ROOT / 'gracesplit'
 PREF = ROOT / 'gracesplitprefs'
 DOMAIN = 'com.duck.splitview'
-VER = '0.0.2'
-NAME = 'Duck 浮窗'
+VER = '0.0.3'
+NAME = 'FloatDock'
 
 
 def load(rel):
@@ -72,21 +72,28 @@ check(len(keys) == len({r['key'] for r in keys}), 'duplicate root preferences')
 for r in keys:
     check(r.get('defaults') == DOMAIN and r.get('PostNotification') == DOMAIN+'.settingschanged', r['key'])
 defaults = {r['key']:r.get('default') for r in keys}
-check(all(defaults[k] for k in ('enabled','rememberFloatLayout','holdPair','duckCenter','duckSchedule','duckKeep','duckCorner','duckTapClose','duckBottom')), 'startup defaults')
-check(not defaults['duckClassic'] and defaults['duckCount']==4 and not defaults['duckRight'], 'gesture and shelf defaults')
+feature_defaults = (PREF/'GSFeaturePrefsController.m').read_text()
+check(all(defaults.get(k) is True for k in ('enabled','rememberFloatLayout','duckCenter')), 'root startup defaults')
+for key in ('holdPair','duckKeep','duckCorner','duckTapClose','duckBottom'):
+    check(re.search(r'@"'+key+r'":@YES', feature_defaults), 'feature default '+key)
+check(re.search(r'@"duckSchedule":@YES', feature_defaults) and
+      re.search(r'@"duckClassic":@NO', feature_defaults) and
+      re.search(r'@"duckCount":@4', feature_defaults) and
+      re.search(r'@"duckRight":@0', feature_defaults), 'gesture and shelf defaults')
 check(not set(defaults).intersection({'compactKeyboard','kbToolbar','kbWxGlobe','kbSpaceMic','kbDockHeight','floatScale','floatOnly','bannerPair'}), 'retired controls')
 links = [r for r in rows if r['cell']=='PSLinkCell']
 check(all('detail' not in r for r in links), 'custom UIKit pages must bypass Preferences factory')
 detail = {r['duckPage'] for r in links}
-expected = {'GSArcPrefsController','GSKeyboardPrefsController','GSNotificationPrefsController','GSShadowPrefsController','GSDuckGuideController'}
-check(expected == detail, 'five custom pages')
+expected = {'GSFloatPrefsController','GSOpenPrefsController','GSGesturePrefsController','GSSchedulePrefsController',
+            'GSArcPrefsController','GSKeyboardPrefsController','GSNotificationPrefsController','GSShadowPrefsController'}
+check(expected == detail, 'custom settings pages')
 root = files[PREF/'GraceSplitListController.m']
 check('didSelectRowAtIndexPath:' in root and 'initWithRootViewController:child' in root and 'footerText' not in root, 'settings navigation')
 for page in expected: check('@"'+page+'": ['+page+' class]' in root, 'route '+page)
 prefs = '\n'.join(s for p,s in files.items() if p.parent == PREF and p.suffix == '.m')
 for cls in expected:
     check(prefs.count('@implementation '+cls) == 1, cls)
-print('OK  5 plists, package, defaults,', len(keys), 'root keys and 5 UIKit pages')
+print('OK  5 plists, package, defaults,', len(keys), 'root keys and', len(expected), 'UIKit pages')
 
 sizes=[]
 for i,suffix in enumerate(('', '@2x', '@3x'), 1):
@@ -107,6 +114,9 @@ for name in defined:
     count = len(re.findall(r'^(?:void|BOOL|UIView\s*\*|NSString\s*\*)\s*'+name+r'\s*\(', impl, re.M))
     check(count == 1, f'{name} definitions: {count}')
 check(len(defined) >= 23, 'extension interface scan')
+scheduler = files[SB/'GSScheduler.m']
+for symbol in ('GSScheduleInsets','GSScheduleTopInset','GSScheduleSwitchSide'):
+    check(symbol+'(' in scheduler, 'scheduler definition '+symbol)
 required = {
     'GraceSplit01.m': ['GSExternalSetSceneFocusRequest(', 'GSExternalKeyboardContainsFixedPoint(', 'GSKeyboardDidTouchItem(best)', 'GSInvalidateFloatRequests()'],
     'GraceSplit02.m': ['GSKeyboardWillLayoutItem(item)', 'GSKeyboardDidLayoutItem(item)', 'GSResolveFloatLaunch(', 'GSRestoreFloatLayout(item)', 'GSApplyFloatShadow(item)'],
@@ -124,7 +134,7 @@ print('OK  shared extension declarations:',len(defined),'; key integration point
 feature_keys = '''arcEnabled arcSide arcAppLayers arcToolLayers arcApplications arcTools
 arcEdgeMargin arcTriggerSize arcSensitivity arcHideDuringCapture arcExcludedApps arcUseSystemGesture
 shadowEnabled shadowColor shadowOpacity shadowBlur shadowSpread shadowOffsetX shadowOffsetY shadowInactiveFactor
-shadowDarkSeparate shadowDarkColor shadowDarkOpacity shelfShadowEnabled keyboardPlacement keyboardAvoidance
+shadowDarkSeparate shadowDarkColor shadowDarkOpacity keyboardPlacement keyboardAvoidance
 keyboardAppModes notificationPullAction notificationPullDistance'''.split()
 for key in feature_keys:
     quoted = '"' + key + '"'

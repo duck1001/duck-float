@@ -3,18 +3,19 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <notify.h>
 
 BOOL gsPrefFloatOnly = YES;
 BOOL gsDuckClassic = NO, gsDuckSchedule = YES, gsDuckRight = NO;
 BOOL gsDuckTapClose = YES, gsDuckCorner = YES, gsDuckBottom = YES, gsDuckKeep = YES, gsDuckCenter = YES;
-NSInteger gsDuckCount = 4;
+NSInteger gsDuckCount = 4, gsDuckNotch = 50;
 static NSString *const GSDomain = @"com.duck.splitview";
 static NSDictionary *GSFeaturePrefs;
 static NSMutableDictionary *GSLayoutStore;
 static NSMutableDictionary<NSString *, NSMutableArray *> *GSOpenRequests;
 static NSMutableArray<NSString *> *GSHiddenGroup;
 static NSString *GSLastFloat;
-static char GSLayoutAppliedKey;
+static void FDInitLayout(void);
 
 static id GSPref(NSString *key, id fallback) {
     id value = GSFeaturePrefs[key];
@@ -47,13 +48,13 @@ void GSReloadFeaturePreferences(void) {
     gsDuckSchedule = gestures && GSNumber(@"duckSchedule", 1, 0, 1) != 0;
     gsDuckRight = GSNumber(@"duckRight", 0, 0, 1) != 0;
     gsDuckCount = (NSInteger)GSNumber(@"duckCount", 4, 2, 8);
-    gsDuckTapClose = gestures && GSNumber(@"duckTapClose", 1, 0, 1) != 0;
+    gsDuckNotch = (NSInteger)round(GSNumber(@"duckNotch", 50, 0, 80));
+    gsDuckTapClose = gsPrefEnabled && GSNumber(@"duckTapClose", 1, 0, 1) != 0;
     gsDuckCorner = gestures && GSNumber(@"duckCorner", 1, 0, 1) != 0;
     gsDuckBottom = gestures && GSNumber(@"duckBottom", 1, 0, 1) != 0;
     gsDuckKeep = GSNumber(@"duckKeep", 1, 0, 1) != 0;
     gsDuckCenter = GSNumber(@"duckCenter", 1, 0, 1) != 0;
-    id store = GSFeaturePrefs[@"floatLayouts"];
-    GSLayoutStore = [store isKindOfClass:NSDictionary.class] ? [store mutableCopy] : [NSMutableDictionary dictionary];
+    FDInitLayout();
 }
 BOOL GSDeviceIsLocked(void) {
     // Fail closed on unsupported systems. Never infer unlock from a hosted scene or bridge state.
@@ -76,72 +77,147 @@ BOOL GSCanPresentFloatingUI(void) {
 
 void GSApplyPreviewShadow(UIView *view, CGRect contentRect, CGFloat cornerRadius, BOOL shelf) {
     if (!view || CGRectIsEmpty(contentRect) || !isfinite(contentRect.size.width) || !isfinite(contentRect.size.height)) return;
+    if (shelf) {
+        view.layer.shadowOpacity = 0;
+        view.layer.shadowPath = nil;
+        return;
+    }
     BOOL dark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     BOOL separate = dark && [GSPref(@"shadowDarkSeparate", @NO) boolValue];
     double opacity = GSNumber(separate ? @"shadowDarkOpacity" : @"shadowOpacity", 0.35, 0, 1);
     UIColor *color = GSColor(GSPref(separate ? @"shadowDarkColor" : @"shadowColor", @"#000000"), UIColor.blackColor);
     double spread = GSNumber(@"shadowSpread", 0, -8, 24);
-    double factor = shelf ? 0.5 : 1;
-    CGRect pathRect = CGRectInset(contentRect, -spread * factor, -spread * factor);
+    CGRect pathRect = CGRectInset(contentRect, -spread, -spread);
     if (CGRectIsEmpty(pathRect)) pathRect = CGRectInset(contentRect, contentRect.size.width * .49, contentRect.size.height * .49);
-    double radius = GSShadowExpandedRadius(cornerRadius, spread * factor, pathRect.size.width, pathRect.size.height);
+    double radius = GSShadowExpandedRadius(cornerRadius, spread, pathRect.size.width, pathRect.size.height);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     view.layer.shadowColor = color.CGColor;
-    view.layer.shadowRadius = GSNumber(@"shadowBlur", 14, 0, 40) * factor;
-    view.layer.shadowOffset = CGSizeMake(GSNumber(@"shadowOffsetX", 0, -30, 30) * factor,
-                                        GSNumber(@"shadowOffsetY", 6, -30, 30) * factor);
-    view.layer.shadowOpacity = [GSPref(@"shadowEnabled", @YES) boolValue] &&
-        (!shelf || [GSPref(@"shelfShadowEnabled", @YES) boolValue]) ? opacity : 0;
+    view.layer.shadowRadius = GSNumber(@"shadowBlur", 14, 0, 40);
+    view.layer.shadowOffset = CGSizeMake(GSNumber(@"shadowOffsetX", 0, -30, 30),
+                                        GSNumber(@"shadowOffsetY", 6, -30, 30));
+    view.layer.shadowOpacity = [GSPref(@"shadowEnabled", @YES) boolValue] ? opacity : 0;
     view.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:pathRect cornerRadius:radius].CGPath;
     [CATransaction commit];
 }
 void GSApplyFloatShadow(_G573996df *item) {
     if (!item.window || !item.clip) return;
-    if (item.splitRole) { item.window.layer.shadowOpacity = 0; return; }
+    if (item.splitRole || item.minimized || item.awaitingFirstFrame) {
+        item.window.layer.shadowOpacity = 0;
+        return;
+    }
     CGRect rect = [item.clip convertRect:item.clip.bounds toView:item.window];
     GSApplyPreviewShadow(item.window, rect, item.clip.layer.cornerRadius, NO);
     if (item.raisedAt != gsRaiseSeq) item.window.layer.shadowOpacity *= GSNumber(@"shadowInactiveFactor", 1, 0, 1);
 }
 
-static NSString *GSLayoutKey(_G573996df *item) {
-    // Host direction, not the App's forced content direction, defines the placement space.
-    NSInteger orientation = item.hostSeen;
-    if (orientation < 1 || orientation > 4) orientation = gsCurrentGeometry().orientation;
-    return (orientation == 3 || orientation == 4) ? @"landscape" : @"portrait";
+// Main-window layout only. One orientation is independent of both the other
+// orientation and the scene's own rotation policy. No application identifiers.
+static NSString *const FDLayoutPath = @"/var/mobile/Documents/memory.txt";
+static NSString *const FDLayoutFormat = @"FloatDock.layout.v1";
+static NSString *const FDLayoutPref = @"floatDockMainLayout";
+static dispatch_queue_t FDLayoutQueue;
+static NSUInteger FDRevision;
+
+static NSDictionary *FDReadDocument(void) {
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:FDLayoutPath error:nil];
+    if (!attrs || ![attrs[NSFileType] isEqual:NSFileTypeRegular] || [attrs fileSize] > 4096) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:FDLayoutPath];
+    id doc = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![doc isKindOfClass:NSDictionary.class] || ![doc[@"format"] isEqual:FDLayoutFormat] ||
+        ![doc[@"layouts"] isKindOfClass:NSDictionary.class]) return nil;
+    return doc;
+}
+static void FDPersistLayout(void) {
+    NSUInteger revision = ++FDRevision;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (revision != FDRevision) return;
+        NSDictionary *state = @{ @"format":FDLayoutFormat, @"layouts":[GSLayoutStore copy],
+                                 @"revision":NSUUID.UUID.UUIDString };
+        dispatch_async(FDLayoutQueue, ^{
+            // Fallback for environments where Documents is unavailable. No disk I/O while panning.
+            CFPreferencesSetAppValue((__bridge CFStringRef)FDLayoutPref, (__bridge CFPropertyListRef)state,
+                                     (__bridge CFStringRef)GSDomain);
+            CFPreferencesAppSynchronize((__bridge CFStringRef)GSDomain);
+            NSFileManager *fm = NSFileManager.defaultManager;
+            NSDictionary *attrs = [fm attributesOfItemAtPath:FDLayoutPath error:nil];
+            if (attrs && !FDReadDocument()) return; // Never replace somebody else's memory.txt.
+            NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingPrettyPrinted error:nil];
+            if (!data) return;
+            [fm createDirectoryAtPath:FDLayoutPath.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [data writeToFile:FDLayoutPath options:attrs ? NSDataWritingAtomic : NSDataWritingWithoutOverwriting error:nil];
+        });
+    });
+}
+static void FDInitLayout(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        FDLayoutQueue = dispatch_queue_create("com.duck.splitview.layout", DISPATCH_QUEUE_SERIAL);
+        GSLayoutStore = [NSMutableDictionary dictionary];
+        NSDictionary *fallback = GSPref(FDLayoutPref, nil);
+        if (![fallback isKindOfClass:NSDictionary.class] || ![fallback[@"format"] isEqual:FDLayoutFormat]) fallback = nil;
+        NSDictionary *doc = FDReadDocument();
+        if (fallback && ![fallback[@"revision"] isEqual:doc[@"revision"]]) doc = fallback;
+        NSDictionary *saved = doc[@"layouts"];
+        for (NSString *key in @[@"portrait", @"landscape"]) {
+            id value = [saved isKindOfClass:NSDictionary.class] ? saved[key] : nil;
+            if (![value isKindOfClass:NSDictionary.class]) continue;
+            BOOL valid = YES;
+            for (NSString *field in @[@"x", @"y", @"scale"]) {
+                id n = value[field];
+                if (![n isKindOfClass:NSNumber.class] || !isfinite([n doubleValue])) valid = NO;
+            }
+            if (valid) GSLayoutStore[key] = @{@"x":value[@"x"], @"y":value[@"y"], @"scale":value[@"scale"]};
+        }
+        static int reset;
+        notify_register_dispatch("com.duck.splitview.layoutreset", &reset, dispatch_get_main_queue(), ^(__unused int token) {
+            [GSLayoutStore removeAllObjects];
+            FDPersistLayout();
+        });
+    });
+}
+static NSString *FDLayoutKey(void) {
+    CGSize host = gsCurrentGeometry().bounds.size;
+    return host.width > host.height ? @"landscape" : @"portrait";
+}
+static NSDictionary *FDMainPosition(_G573996df *item) {
+    return @{@"x":@(GSFiniteClamp(item.spot.x,.5,0,1)), @"y":@(GSFiniteClamp(item.spot.y,.5,0,1)),
+             @"scale":@(GSFiniteClamp(item.wantScale,.55,.25,.7))};
 }
 void GSRestoreFloatLayout(_G573996df *item) {
-    if (!item.bundleId.length || item.splitRole) return;
-    if (gsDuckCenter) { item.spot = CGPointMake(.5, .5); return; }
-    if (![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
-    NSString *key = GSLayoutKey(item);
-    if ([objc_getAssociatedObject(item, &GSLayoutAppliedKey) isEqual:key]) return;
-    NSDictionary *app = GSLayoutStore[item.bundleId];
-    id layout = [app isKindOfClass:NSDictionary.class] ? app[key] : nil;
-    if ([layout isKindOfClass:NSDictionary.class] &&
-        [layout[@"x"] isKindOfClass:NSNumber.class] && [layout[@"y"] isKindOfClass:NSNumber.class]) {
-        item.spot = CGPointMake(GSFiniteClamp([layout[@"x"] doubleValue], .5, 0, 1),
-                                GSFiniteClamp([layout[@"y"] doubleValue], .5, 0, 1));
+    if (!item.window || item.splitRole || item.minimized || item.splitAway) return;
+    FDInitLayout();
+    NSString *key = FDLayoutKey();
+    BOOL remember = [GSPref(@"rememberFloatLayout", @YES) boolValue];
+    NSDictionary *layout = remember ? GSLayoutStore[key] : nil;
+    if (layout) {
+        item.spot = CGPointMake(GSFiniteClamp([layout[@"x"] doubleValue],.5,0,1),
+                                GSFiniteClamp([layout[@"y"] doubleValue],.5,0,1));
+        item.wantScale = GSFiniteClamp([layout[@"scale"] doubleValue],.55,.25,.7);
+    } else if (remember || item.duckOpenCallbacks) {
+        if (gsDuckCenter || !item.duckOpenCallbacks) item.spot = CGPointMake(.5,.5);
+        item.wantScale = gsPrefFloatScale;
     }
-    objc_setAssociatedObject(item, &GSLayoutAppliedKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 void GSSaveFloatLayout(_G573996df *item) {
-    if (gsDuckCenter || !item.bundleId.length || !item.window || item.splitRole || item.minimized || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
-    if (!GSLayoutStore) GSLayoutStore = [NSMutableDictionary dictionary];
-    id previous = GSLayoutStore[item.bundleId];
-    NSMutableDictionary *app = [previous isKindOfClass:NSDictionary.class] ? [previous mutableCopy] : [NSMutableDictionary dictionary];
-    NSDictionary *pos = @{@"x": @(GSFiniteClamp(item.spot.x,.5,0,1)), @"y": @(GSFiniteClamp(item.spot.y,.5,0,1))};
-    NSString *key = GSLayoutKey(item);
-    if ([app[key] isEqual:pos]) return;
-    app[key] = pos;
-    GSLayoutStore[item.bundleId] = app;
-    CFPreferencesSetAppValue(CFSTR("floatLayouts"), (__bridge CFDictionaryRef)GSLayoutStore, (__bridge CFStringRef)GSDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)GSDomain);
+    if (!item.window || item.window.hidden || item.minimized || item.splitAway || item.splitRole ||
+        item.duckOpenCallbacks || item.resizing || item.lift || gsItemsByBundle[item.bundleId] != item ||
+        ![GSPref(@"rememberFloatLayout", @YES) boolValue] || !GSCanPresentFloatingUI()) return;
+    FDInitLayout();
+    NSString *key = FDLayoutKey();
+    NSDictionary *pos = FDMainPosition(item);
+    if ([GSLayoutStore[key] isEqual:pos]) return;
+    GSLayoutStore[key] = pos;
+    FDPersistLayout();
 }
 
 void GSResolveFloatLaunch(_G573996df *item, NSString *error) {
     NSArray *callbacks = [item.duckOpenCallbacks copy];
     item.duckOpenCallbacks = nil; // Detach first: a completion may immediately open a new scene.
+    if (!error && item.window && !item.window.hidden && !item.minimized && !item.splitRole &&
+        [GSPref(@"rememberFloatLayout", @YES) boolValue] && !GSLayoutStore[FDLayoutKey()]) {
+        GSSaveFloatLayout(item); // seed once; never replace on automatic demotion
+    }
     for (void (^callback)(NSString *) in callbacks) {
         NSString *result = error;
         if (!result && (!GSCanPresentFloatingUI() || !item.window ||
@@ -178,7 +254,7 @@ static void GSFinishOpen(NSString *bundleId, NSMutableArray *batch, NSString *er
 }
 static void GSOpenAttempt(NSString *bundleId, CGPoint point, NSInteger remaining, NSMutableArray *batch) {
     if (GSOpenRequests[bundleId] != batch) return;
-    if (!GSCanPresentFloatingUI()) { GSFinishOpen(bundleId, batch, @"当前无法显示浮窗，请先解锁并启用 Duck 浮窗"); return; }
+    if (!GSCanPresentFloatingUI()) { GSFinishOpen(bundleId, batch, @"当前无法显示浮窗，请先解锁并启用 FloatDock"); return; }
     _G573996df *item = gsItemsByBundle[bundleId];
     if (!item && gsAppIsForeground(bundleId)) {
         if (remaining <= 0) { GSFinishOpen(bundleId, batch, @"App 尚未完成前后台切换，请稍后重试"); return; }
@@ -238,7 +314,7 @@ void GSPerformAction(NSString *action, NSString *bundleId, CGPoint point, void (
         if (completion) completion(error);
         else if (error.length) gsShowToast(error, 0, 3);
     };
-    if (!GSCanPresentFloatingUI()) { finish(@"请先解锁并启用 Duck 浮窗"); return; }
+    if (!GSCanPresentFloatingUI()) { finish(@"请先解锁并启用 FloatDock"); return; }
     NSString *target = [bundleId isKindOfClass:NSString.class] ? bundleId : nil;
     if ([target isEqualToString:@"current"]) target = gsForegroundBundleId();
     if ([target isEqualToString:@"last"]) target = GSLastFloat ?: GSLatestItem(YES).bundleId;

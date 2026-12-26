@@ -5,15 +5,21 @@
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <math.h>
+#import <notify.h>
 
 // Self-contained UIKit settings. No imports/calls into the SpringBoard tweak.
 // Add this .m to the preferences bundle only (the existing *.m wildcard suffices).
 static CFStringRef const GSFPDomain = CFSTR("com.duck.splitview");
 static char GSFPModelKey, GSFPControlKey;
 static NSDictionary<NSString *, id> *GSFPDefaults(void) {
-    return @{@"shadowEnabled":@YES, @"shadowColor":@"#000000", @"shadowOpacity":@0.35,
+    return @{@"enabled":@YES, @"duckCenter":@YES, @"rememberFloatLayout":@YES,
+        @"throwClose":@YES, @"duckKeep":@YES, @"dimInactive":@YES,
+        @"cardPull":@YES, @"holdPair":@YES, @"cardMenu":@YES, @"iconMenu":@YES,
+        @"duckClassic":@NO, @"duckCorner":@YES, @"duckTapClose":@YES, @"duckBottom":@YES,
+        @"duckSchedule":@YES, @"duckRight":@0, @"duckCount":@4, @"duckNotch":@50,
+        @"shadowEnabled":@YES, @"shadowColor":@"#000000", @"shadowOpacity":@0.35,
         @"shadowBlur":@14, @"shadowSpread":@0, @"shadowOffsetX":@0, @"shadowOffsetY":@6,
-        @"shadowInactiveFactor":@1, @"shelfShadowEnabled":@YES, @"shadowDarkSeparate":@NO,
+        @"shadowInactiveFactor":@1, @"shadowDarkSeparate":@NO,
         @"shadowDarkColor":@"#000000", @"shadowDarkOpacity":@0.35,
         @"keyboardPlacement":@0, @"keyboardAvoidance":@YES, @"keyboardAppModes":@{},
         @"notificationPullAction":@1, @"notificationPullDistance":@72};
@@ -49,7 +55,10 @@ static void GSFPOn(UIControl *control, UIControlEvents events, void (^block)(UIC
 @interface GSFPRow : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *key;
-@property (nonatomic) NSInteger kind; // 0 switch, 1 slider, 2 choice, 3 HEX color, 4 action
+@property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic) NSInteger kind; // 0 switch, 1 slider, 2 choice, 3 HEX color, 4 action, 5 segments
+@property (nonatomic, copy) NSArray<NSNumber *> *segmentValues;
+@property (nonatomic, weak) UISegmentedControl *segment;
 @property (nonatomic) double low;
 @property (nonatomic) double high;
 @property (nonatomic) double step;
@@ -74,6 +83,12 @@ static GSFPRow *GSFPS(NSString *title, NSString *key, double low, double high, d
 static GSFPRow *GSFPC(NSString *title, NSString *key, NSArray<NSString *> *choices) {
     GSFPRow *r = GSFPR(title,key,2); r.choices=choices; return r;
 }
+static GSFPRow *GSFPToggle(NSString *title, NSString *key, NSString *subtitle) {
+    GSFPRow *r=GSFPR(title,key,0); r.subtitle=subtitle; return r;
+}
+static GSFPRow *GSFPSegments(NSString *title, NSString *key, NSArray<NSString *> *choices, NSArray<NSNumber *> *values) {
+    GSFPRow *r=GSFPR(title,key,5); r.choices=choices; r.segmentValues=values; return r;
+}
 static GSFPSection *GSFPSectionMake(NSString *title, NSString *footer, NSArray<GSFPRow *> *rows) {
     GSFPSection *s=[GSFPSection new]; s.title=title; s.footer=footer; s.rows=[rows mutableCopy]; return s;
 }
@@ -86,6 +101,7 @@ static GSFPSection *GSFPSectionMake(NSString *title, NSString *footer, NSArray<G
 @property (nonatomic, copy) void (^changed)(void);
 @property (nonatomic) NSUInteger generation;
 @property (nonatomic) BOOL scheduled;
+@property (nonatomic) BOOL requiresMaster;
 @property (nonatomic, strong) id resignObserver;
 - (void)setValue:(id)value key:(NSString *)key immediate:(BOOL)immediate;
 - (void)flush;
@@ -104,10 +120,11 @@ static GSFPSection *GSFPSectionMake(NSString *title, NSString *footer, NSArray<G
 - (void)reload {
     [self flush]; CFPreferencesAppSynchronize(GSFPDomain);
     id saved=CFBridgingRelease(CFPreferencesCopyMultiple(NULL,GSFPDomain,kCFPreferencesCurrentUser,kCFPreferencesAnyHost));
-    self.values=[GSFPDefaults() mutableCopy];
+    NSDictionary *defaults=GSFPDefaults();
+    self.values=[defaults mutableCopy];
     if ([saved isKindOfClass:NSDictionary.class]) {
-        for (NSString *key in GSFPDefaults()) {
-            id value=saved[key], fallback=GSFPDefaults()[key];
+        for (NSString *key in defaults) {
+            id value=saved[key], fallback=defaults[key];
             BOOL valid=([fallback isKindOfClass:NSNumber.class] && [value isKindOfClass:NSNumber.class]) ||
                 ([fallback isKindOfClass:NSString.class] && [value isKindOfClass:NSString.class]) ||
                 ([fallback isKindOfClass:NSDictionary.class] && [value isKindOfClass:NSDictionary.class]);
@@ -142,22 +159,57 @@ static GSFPSection *GSFPSectionMake(NSString *title, NSString *footer, NSArray<G
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)table { return (NSInteger)self.sections.count; }
 - (NSInteger)tableView:(UITableView *)table numberOfRowsInSection:(NSInteger)section { return section>=0 && (NSUInteger)section<self.sections.count ? (NSInteger)self.sections[(NSUInteger)section].rows.count : 0; }
 - (NSString *)tableView:(UITableView *)table titleForHeaderInSection:(NSInteger)section { return self.sections[(NSUInteger)section].title; }
-- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section { return self.sections[(NSUInteger)section].footer; }
+- (NSString *)tableView:(UITableView *)table titleForFooterInSection:(NSInteger)section {
+    NSString *footer=self.sections[(NSUInteger)section].footer;
+    if (section==0 && self.requiresMaster && ![self.values[@"enabled"] boolValue]) {
+        NSString *notice=@"FloatDock已停用，请先在设置首页打开「启用」。";
+        return footer.length ? [NSString stringWithFormat:@"%@\n%@",notice,footer] : notice;
+    }
+    return footer;
+}
+// Disable dependent controls without rewriting the user's saved choices.
+- (BOOL)enabledForKey:(NSString *)key {
+    if (!self.requiresMaster) return YES;
+    if (![self.values[@"enabled"] boolValue]) return NO;
+    BOOL gestures=![self.values[@"duckClassic"] boolValue];
+    if ([key isEqualToString:@"duckCorner"] ||
+        [key isEqualToString:@"duckBottom"] || [key isEqualToString:@"duckSchedule"]) return gestures;
+    if ([key isEqualToString:@"duckRight"] || [key isEqualToString:@"duckCount"] || [key isEqualToString:@"duckNotch"])
+        return gestures && [self.values[@"duckSchedule"] boolValue];
+    return YES;
+}
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)index {
-    GSFPRow *r=[self row:index]; UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    GSFPRow *r=[self row:index];
+    BOOL enabled=[self enabledForKey:r.key];
+    UITableViewCellStyle style=r.subtitle.length ? UITableViewCellStyleSubtitle : UITableViewCellStyleValue1;
+    UITableViewCell *cell=[[UITableViewCell alloc] initWithStyle:style reuseIdentifier:nil];
+    if (!enabled) { cell.userInteractionEnabled=NO; cell.contentView.alpha=0.45; }
     cell.textLabel.text=r.title; cell.textLabel.numberOfLines=0; cell.textLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody]; cell.textLabel.adjustsFontForContentSizeCategory=YES;
     cell.detailTextLabel.adjustsFontForContentSizeCategory=YES; cell.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     __weak GSFPModel *weakSelf=self;
     if (r.kind==0) {
         UISwitch *toggle=[UISwitch new]; id v=self.values[r.key]; toggle.on=[v respondsToSelector:@selector(boolValue)] ? [v boolValue] : [GSFPDefaults()[r.key] boolValue];
-        toggle.accessibilityLabel=r.title; cell.accessoryView=toggle; cell.selectionStyle=UITableViewCellSelectionStyleNone;
-        GSFPOn(toggle,UIControlEventValueChanged,^(UIControl *sender){ [weakSelf setValue:@(((UISwitch *)sender).on) key:r.key immediate:YES]; });
+        if (r.subtitle.length) {
+            cell.detailTextLabel.text=r.subtitle; cell.detailTextLabel.numberOfLines=0;
+            cell.detailTextLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+            cell.detailTextLabel.textColor=UIColor.secondaryLabelColor;
+        }
+        toggle.enabled=enabled; toggle.accessibilityLabel=r.title; toggle.accessibilityHint=r.subtitle;
+        cell.accessoryView=toggle; cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        GSFPOn(toggle,UIControlEventValueChanged,^(UIControl *sender){
+            [weakSelf setValue:@(((UISwitch *)sender).on) key:r.key immediate:YES];
+            if ([r.key isEqualToString:@"duckCenter"] || [r.key isEqualToString:@"duckClassic"] || [r.key isEqualToString:@"duckSchedule"])
+                [weakSelf.owner.tableView reloadData];
+        });
     } else if (r.kind==1) {
         cell.textLabel.text=nil; cell.selectionStyle=UITableViewCellSelectionStyleNone;
         UILabel *title=[UILabel new], *value=[UILabel new]; title.text=r.title; title.numberOfLines=0;
         title.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody]; title.adjustsFontForContentSizeCategory=YES;
         value.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; value.adjustsFontForContentSizeCategory=YES;
-        UISlider *slider=[UISlider new]; slider.minimumValue=r.low; slider.maximumValue=r.high; slider.value=GSFPNumber(self.values,r.key,r.low,r.high);
+        UISlider *slider=[UISlider new]; slider.enabled=enabled; slider.minimumValue=r.low; slider.maximumValue=r.high;
+        BOOL integerDistance=[r.key isEqualToString:@"duckNotch"];
+        double initial=GSFPNumber(self.values,r.key,r.low,r.high);
+        slider.value=integerDistance ? round(initial) : initial;
         value.text=[NSString stringWithFormat:r.step<1 ? @"%.2f" : @"%.0f",slider.value]; slider.accessibilityLabel=r.title; slider.accessibilityValue=value.text;
         UIStackView *labels=[[UIStackView alloc] initWithArrangedSubviews:@[title,value]]; labels.spacing=12; [value setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[labels,slider]]; stack.axis=UILayoutConstraintAxisVertical; stack.spacing=8; stack.translatesAutoresizingMaskIntoConstraints=NO;
@@ -166,9 +218,23 @@ static GSFPSection *GSFPSectionMake(NSString *title, NSString *footer, NSArray<G
         GSFPOn(slider,UIControlEventValueChanged,^(UIControl *sender){
             UISlider *s=(UISlider *)sender; double n=MIN(r.high,MAX(r.low,round(s.value/r.step)*r.step));
             value.text=[NSString stringWithFormat:r.step<1 ? @"%.2f" : @"%.0f",n]; s.accessibilityValue=value.text;
-            [weakSelf setValue:@(n) key:r.key immediate:NO];
+            if (integerDistance) s.value=n;
+            NSNumber *stored=integerDistance ? @((NSInteger)n) : @(n);
+            [weakSelf setValue:stored key:r.key immediate:NO];
         });
         GSFPOn(slider,UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel,^(__unused UIControl *sender){ [weakSelf flush]; });
+    } else if (r.kind==5) {
+        UISegmentedControl *segment=[[UISegmentedControl alloc] initWithItems:r.choices];
+        NSUInteger selected=[r.segmentValues indexOfObject:self.values[r.key]];
+        if (selected==NSNotFound) selected=[r.segmentValues indexOfObject:GSFPDefaults()[r.key]];
+        segment.selectedSegmentIndex=selected==NSNotFound ? UISegmentedControlNoSegment : (NSInteger)selected;
+        segment.enabled=enabled; segment.accessibilityLabel=r.title; [segment sizeToFit];
+        r.segment=segment; cell.accessoryView=segment; cell.selectionStyle=UITableViewCellSelectionStyleNone;
+        GSFPOn(segment,UIControlEventValueChanged,^(UIControl *sender){
+            NSInteger i=((UISegmentedControl *)sender).selectedSegmentIndex;
+            if (i>=0 && (NSUInteger)i<r.segmentValues.count)
+                [weakSelf setValue:r.segmentValues[(NSUInteger)i] key:r.key immediate:YES];
+        });
     } else if (r.kind==2) {
         NSInteger n=(NSInteger)GSFPNumber(self.values,r.key,0,MAX(0,(NSInteger)r.choices.count-1));
         cell.detailTextLabel.text=r.choices[(NSUInteger)n]; cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
@@ -214,6 +280,86 @@ static GSFPModel *GSFPInstall(UITableViewController *owner, NSString *title) {
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; GSFPModel *m=objc_getAssociatedObject(self,&GSFPModelKey); [m reload]; [self.tableView reloadData]; } \
 - (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [(GSFPModel *)objc_getAssociatedObject(self,&GSFPModelKey) flush]; }
 
+@implementation GSFloatPrefsController
+GSFP_LIFECYCLE
+- (void)viewDidLoad {
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"浮窗设置"); m.requiresMaster=YES;
+    [m.sections addObject:GSFPSectionMake(@"窗口布局",nil,@[
+        GSFPToggle(@"默认居中",@"duckCenter",@"没有记忆数据时在屏幕中央打开。已有记录优先。"),
+        GSFPToggle(@"共享位置与大小",@"rememberFloatLayout",@"所有 App 共用上次手动调整的主窗位置与大小。横竖屏分开保存，侧边预览不计入。")])];
+    [m.sections addObject:GSFPSectionMake(@"关闭浮窗",nil,@[
+        GSFPToggle(@"甩出关闭",@"throwClose",@"将浮窗向上甩出屏幕即可关闭。"),
+        GSFPToggle(@"关闭时保留后台",@"duckKeep",@"开启时只关闭浮窗。关闭此选项会请求退出 App，未保存的内容可能丢失。")])];
+    [m.sections addObject:GSFPSectionMake(@"显示",nil,@[
+        GSFPToggle(@"调暗后台",@"dimInactive",@"未运行的 App 画面变暗，启动后恢复。")])];
+}
+@end
+
+@implementation GSOpenPrefsController
+GSFP_LIFECYCLE
+- (void)viewDidLoad {
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"打开方式"); m.requiresMaster=YES;
+    [m.sections addObject:GSFPSectionMake(@"滑动打开",nil,@[
+        GSFPToggle(@"下拉浮窗",@"cardPull",@"在多任务界面下拉 App 卡片，松手打开浮窗。"),
+        GSFPToggle(@"上滑悬停",@"holdPair",@"上滑悬停后松手，将当前 App 转为浮窗。")])];
+    [m.sections addObject:GSFPSectionMake(@"菜单入口",nil,@[
+        GSFPToggle(@"后台卡片三点菜单",@"cardMenu",@"在后台 App 卡片顶部显示三点菜单，不受主窗经典模式影响。"),
+        GSFPToggle(@"长按菜单",@"iconMenu",@"长按桌面 App 图标，从菜单打开浮窗。")])];
+}
+@end
+
+@implementation GSGesturePrefsController
+GSFP_LIFECYCLE
+- (void)viewDidLoad {
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"手势操作"); m.requiresMaster=YES;
+    [m.sections addObject:GSFPSectionMake(@"经典模式",nil,@[
+        GSFPToggle(@"主窗顶部三点菜单",@"duckClassic",@"开启时顶部使用菜单，只有底部两角可缩放；上角收纳、拖到底边全屏和调度暂停。后台卡片菜单独立。")])];
+    [m.sections addObject:GSFPSectionMake(@"主窗手势",@"新手势模式可拖动四角等比缩放。两种模式的底边中央都只能轻点关闭，不能拖动缩放。",@[
+        GSFPToggle(@"轻点上角收纳",@"duckCorner",@"轻点左上角或右上角，将主窗收至侧边。"),
+        GSFPToggle(@"轻点中间关闭",@"duckTapClose",@"轻点底部中央关闭；未开启主窗三点菜单时，顶部中央也可关闭。"),
+        GSFPToggle(@"拖到底边全屏",@"duckBottom",@"拖动主窗顶部，等浮窗底边贴到屏幕底部后松手，横竖屏均可。")])];
+}
+@end
+
+@implementation GSSchedulePrefsController {
+    GSFPRow *_sideRow;
+    int _sideToken;
+    BOOL _observingSide;
+}
+GSFP_LIFECYCLE
+// SpringBoard also changes this value. Notifications include our own slider writes:
+// never flush pending values or rebuild the table while a finger is on the slider.
+- (void)syncSide:(NSNotification *)note {
+    GSFPModel *m=objc_getAssociatedObject(self,&GSFPModelKey);
+    CFPreferencesAppSynchronize(GSFPDomain);
+    id value=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("duckRight"),GSFPDomain));
+    NSNumber *side=[value isKindOfClass:NSNumber.class] && [value boolValue] ? @1 : @0;
+    if ([side isEqualToNumber:m.values[@"duckRight"]]) return;
+    m.values[@"duckRight"]=side;
+    _sideRow.segment.selectedSegmentIndex=side.integerValue;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"窗口调度"); m.requiresMaster=YES;
+    NSString *notice=[m.values[@"duckClassic"] boolValue] ? @"经典模式已开启，窗口调度不可用。请先在「手势操作」中关闭「主窗顶部三点菜单」。" : nil;
+    [m.sections addObject:GSFPSectionMake(nil,notice,@[
+        GSFPToggle(@"窗口调度",@"duckSchedule",@"新开浮窗时，将上一个浮窗收至侧边，主窗自动避让。轻点侧边预览即可切换主窗。")])];
+    _sideRow=GSFPSegments(@"侧边位置",@"duckRight",@[@"左侧",@"右侧"],@[@0,@1]);
+    [m.sections addObject:GSFPSectionMake(@"侧边预览",@"在预览上左右横滑可让整列换边，横竖屏共用同一侧。上下竖滑可滚动查看更多预览。",@[
+        _sideRow, GSFPSegments(@"预览数量",@"duckCount",@[@"2",@"4",@"6",@"8"],@[@2,@4,@6,@8])])];
+    [m.sections addObject:GSFPSectionMake(@"安全距离",@"竖屏从屏幕顶部、横屏从刘海侧留出距离，自动避让系统安全区。可设为 0–80 点，默认 50 点。",@[
+        GSFPS(@"安全距离（点）",@"duckNotch",0,80,1)])];
+    __weak GSSchedulePrefsController *weakSelf=self;
+    _observingSide=notify_register_dispatch("com.duck.splitview.settingschanged",&_sideToken,dispatch_get_main_queue(),^(__unused int token){
+        [weakSelf syncSide:nil];
+    })==NOTIFY_STATUS_OK;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncSide:) name:UIApplicationDidBecomeActiveNotification object:nil];
+}
+- (void)dealloc {
+    if (_observingSide) notify_cancel(_sideToken);
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
+}
+@end
+
 @interface GSFPShadowPreview : UIView
 @property (nonatomic, copy) NSDictionary<NSString *,id> *preferences;
 @property (nonatomic, strong) UISegmentedControl *appearance;
@@ -226,7 +372,7 @@ static GSFPModel *GSFPInstall(UITableViewController *owner, NSString *title) {
         [self addSubview:self.appearance]; __weak GSFPShadowPreview *weakSelf=self;
         GSFPOn(self.appearance,UIControlEventValueChanged,^(__unused UIControl *s){ [weakSelf setNeedsLayout]; });
         NSMutableArray<UIView *> *cards=[NSMutableArray array];
-        for (NSString *name in @[@"活动浮窗",@"非活动浮窗",@"收纳缩略窗"]) {
+        for (NSString *name in @[@"活动主浮窗",@"非活动主浮窗"]) {
             UIView *card=[UIView new]; card.layer.cornerRadius=14; card.isAccessibilityElement=YES; card.accessibilityLabel=name;
             UILabel *label=[UILabel new]; label.text=name; label.textAlignment=NSTextAlignmentCenter; label.numberOfLines=0; label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; label.adjustsFontForContentSizeCategory=YES; label.tag=71; [card addSubview:label]; [self addSubview:card]; [cards addObject:card];
         }
@@ -244,16 +390,15 @@ static GSFPModel *GSFPInstall(UITableViewController *owner, NSString *title) {
     CGFloat width=MAX(90,MIN(150,(self.bounds.size.width-100)/2));
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     [self.cards enumerateObjectsUsingBlock:^(UIView *card,NSUInteger i,BOOL *stop){
-        BOOL shelf=i==2; CGFloat factor=shelf ? .5 : 1;
-        card.frame=shelf ? CGRectMake((self.bounds.size.width-width)/2,218,width,54) : CGRectMake(i ? self.bounds.size.width/2+18 : self.bounds.size.width/2-width-18,100,width,72);
+        card.frame=CGRectMake(i ? self.bounds.size.width/2+18 : self.bounds.size.width/2-width-18,100,width,72);
         card.backgroundColor=dark ? [UIColor colorWithWhite:.24 alpha:1] : UIColor.whiteColor;
         UILabel *label=(UILabel *)[card viewWithTag:71]; label.frame=CGRectInset(card.bounds,6,6); label.textColor=dark ? UIColor.whiteColor : UIColor.blackColor;
-        CGFloat spread=GSFPNumber(p,@"shadowSpread",-8,24)*factor;
+        CGFloat spread=GSFPNumber(p,@"shadowSpread",-8,24);
         CGRect path=CGRectInset(card.bounds,-spread,-spread); CGFloat radius=MIN(MIN(path.size.width,path.size.height)*.5,MAX(0,14+spread));
         card.layer.shadowPath=[UIBezierPath bezierPathWithRoundedRect:path cornerRadius:radius].CGPath;
-        card.layer.shadowColor=color.CGColor; card.layer.shadowRadius=GSFPNumber(p,@"shadowBlur",0,40)*factor;
-        card.layer.shadowOffset=CGSizeMake(GSFPNumber(p,@"shadowOffsetX",-30,30)*factor,GSFPNumber(p,@"shadowOffsetY",-30,30)*factor);
-        CGFloat alpha=[p[@"shadowEnabled"] boolValue] && (!shelf || [p[@"shelfShadowEnabled"] boolValue]) ? opacity : 0;
+        card.layer.shadowColor=color.CGColor; card.layer.shadowRadius=GSFPNumber(p,@"shadowBlur",0,40);
+        card.layer.shadowOffset=CGSizeMake(GSFPNumber(p,@"shadowOffsetX",-30,30),GSFPNumber(p,@"shadowOffsetY",-30,30));
+        CGFloat alpha=[p[@"shadowEnabled"] boolValue] ? opacity : 0;
         if (i==1) alpha*=GSFPNumber(p,@"shadowInactiveFactor",0,1);
         card.layer.shadowOpacity=alpha; card.accessibilityValue=[NSString stringWithFormat:@"阴影透明度 %.2f，模糊 %.0f 点",alpha,card.layer.shadowRadius];
     }]; [CATransaction commit];
@@ -264,8 +409,8 @@ static GSFPModel *GSFPInstall(UITableViewController *owner, NSString *title) {
 @implementation GSShadowPrefsController
 GSFP_LIFECYCLE
 - (void)viewDidLoad {
-    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"浮窗阴影");
-    GSFPShadowPreview *preview=[[GSFPShadowPreview alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,340)]; preview.autoresizingMask=UIViewAutoresizingFlexibleWidth; self.tableView.tableHeaderView=preview;
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"主浮窗阴影");
+    GSFPShadowPreview *preview=[[GSFPShadowPreview alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,230)]; preview.autoresizingMask=UIViewAutoresizingFlexibleWidth; self.tableView.tableHeaderView=preview;
     __weak GSFPModel *weakModel=m; __weak GSFPShadowPreview *weakPreview=preview;
     m.changed=^{ weakPreview.preferences=[weakModel.values copy]; [weakPreview setNeedsLayout]; };
     preview.preferences=[m.values copy];
@@ -273,8 +418,8 @@ GSFP_LIFECYCLE
         GSFPR(@"启用阴影",@"shadowEnabled",0), GSFPR(@"阴影颜色（HEX）",@"shadowColor",3),
         GSFPS(@"透明度",@"shadowOpacity",0,1,.01), GSFPS(@"模糊半径（点）",@"shadowBlur",0,40,1), GSFPS(@"扩散（点）",@"shadowSpread",-8,24,1),
         GSFPS(@"水平偏移（点）",@"shadowOffsetX",-30,30,1), GSFPS(@"垂直偏移（点）",@"shadowOffsetY",-30,30,1)])];
-    [m.sections addObject:GSFPSectionMake(@"状态与收纳",@"非活动倍率乘以当前阴影透明度。收纳缩略窗采用缩小后的阴影几何。",@[
-        GSFPS(@"非活动透明度倍率",@"shadowInactiveFactor",0,1,.01), GSFPR(@"收纳缩略窗阴影",@"shelfShadowEnabled",0)])];
+    [m.sections addObject:GSFPSectionMake(@"主窗状态",@"阴影仅用于主浮窗，侧边预览不显示阴影。主浮窗处于非活动状态时，阴影透明度会乘以此倍率。",@[
+        GSFPS(@"非活动透明度倍率",@"shadowInactiveFactor",0,1,.01)])];
     [m.sections addObject:GSFPSectionMake(@"深色模式",@"关闭独立配置时，深色模式沿用普通颜色和透明度。形状、模糊和偏移始终共用。",@[
         GSFPR(@"深色模式独立配置",@"shadowDarkSeparate",0), GSFPR(@"深色阴影颜色（HEX）",@"shadowDarkColor",3), GSFPS(@"深色透明度",@"shadowDarkOpacity",0,1,.01)])];
     GSFPRow *reset=GSFPR(@"恢复全部阴影默认值",nil,4); __weak GSShadowPrefsController *weakSelf=self;
@@ -282,7 +427,7 @@ GSFP_LIFECYCLE
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [alert addAction:[UIAlertAction actionWithTitle:@"重置" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a){
             GSFPModel *model=weakModel; NSDictionary<NSString *,id> *defaults=GSFPDefaults();
-            for (NSString *key in defaults) if ([key hasPrefix:@"shadow"] || [key isEqualToString:@"shelfShadowEnabled"]) [model setValue:defaults[key] key:key immediate:NO];
+            for (NSString *key in defaults) if ([key hasPrefix:@"shadow"]) [model setValue:defaults[key] key:key immediate:NO];
             [model flush]; [model.owner.tableView reloadData]; UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,@"阴影已恢复默认值");
         }]]; [weakSelf presentViewController:alert animated:YES completion:nil]; };
     [m.sections addObject:GSFPSectionMake(nil,nil,@[reset])];

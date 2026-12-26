@@ -1361,7 +1361,7 @@ finish:
 @implementation _G554d6b94 (GraceSplit01)
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    if (gsDuckSchedule && [gesture isKindOfClass:UITapGestureRecognizer.class]) {
+    if (gsDuckSchedule && ([gesture isKindOfClass:UITapGestureRecognizer.class] || [gesture isKindOfClass:UIPanGestureRecognizer.class])) {
         for (UIView *view = touch.view; view && view != gesture.view; view = view.superview)
             if ([view isKindOfClass:UIControl.class]) return NO;
     }
@@ -1369,7 +1369,11 @@ finish:
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (gsDuckSchedule && [gestureRecognizer isKindOfClass:UIPanGestureRecognizer.class]) return NO;
+    if (gsDuckSchedule && [gestureRecognizer isKindOfClass:UIPanGestureRecognizer.class]) {
+        if (![gestureRecognizer.view isKindOfClass:_Ga28eeb66.class] || !self.expanded) return NO;
+        CGPoint v = [(UIPanGestureRecognizer *)gestureRecognizer velocityInView:self.root];
+        return (self.right ? -v.x : v.x) > fabs(v.y) * 1.2;
+    }
     if (![gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
         return YES;
     }

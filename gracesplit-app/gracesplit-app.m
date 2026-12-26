@@ -13,6 +13,7 @@
 @property (nonatomic) UIInterfaceOrientation measuredOrientation;
 @property (nonatomic) BOOL visible, mayUseGuide;
 @property (nonatomic) uint64_t sequence, measurementNonce;
+@property (nonatomic) uint64_t publishedNonce, publishedRect, publishedExtent, publishedAt;
 @end
 @implementation GSExternalAppKeyboardRoute
 - (instancetype)init {
@@ -202,16 +203,28 @@ static void GSExternalAppPollKeyboardMetadata(void) {
                          (visible ? GSExternalKBVisible : 0) |
                          (geometry && GSExternalKBRectIsValid(rect) ? GSExternalKBGeometry : 0);
         if (!GSExternalKBRectIsValid(rect)) rect = CGRectZero;
+        if (owner && visible) GSExternalAppVisibleRoute = route; // Includes guide-only adoption.
+        uint64_t packedRect = GSExternalKBPackRect(rect);
+        uint64_t packedExtent = GSExternalKBPackExtent(bounds.size, orientation, flags);
+        uint64_t now = GSExternalKBNow();
+        // UIKit emits overlapping show and frame notifications. Coalesce identical
+        // bursts only; never delay a changed flag, orientation or request nonce.
+        if (route.publishedAt && now - route.publishedAt < 80 && route.publishedNonce == nonce &&
+            route.publishedRect == packedRect && route.publishedExtent == packedExtent) continue;
+        route.publishedAt = 0;
         if (++route.sequence == 0) route.sequence = 1;
         // Seqlock-style metadata snapshot. Every commit, including hidden state, is a
         // heartbeat. Readers validate both commits plus request nonce and process instance.
-        notify_set_state(route->channels.commit, 0);
-        BOOL ok = notify_set_state(route->channels.instance, GSExternalAppInstance) == NOTIFY_STATUS_OK &&
-                  notify_set_state(route->channels.rect, GSExternalKBPackRect(rect)) == NOTIFY_STATUS_OK &&
-                  notify_set_state(route->channels.extent, GSExternalKBPackExtent(bounds.size, orientation, flags)) == NOTIFY_STATUS_OK &&
+        BOOL ok = notify_set_state(route->channels.commit, 0) == NOTIFY_STATUS_OK &&
+                  notify_set_state(route->channels.instance, GSExternalAppInstance) == NOTIFY_STATUS_OK &&
+                  notify_set_state(route->channels.rect, packedRect) == NOTIFY_STATUS_OK &&
+                  notify_set_state(route->channels.extent, packedExtent) == NOTIFY_STATUS_OK &&
                   notify_set_state(route->channels.ack, nonce) == NOTIFY_STATUS_OK;
-        if (ok) {
-            notify_set_state(route->channels.commit, route.sequence);
+        if (ok && notify_set_state(route->channels.commit, route.sequence) == NOTIFY_STATUS_OK) {
+            route.publishedNonce = nonce;
+            route.publishedRect = packedRect;
+            route.publishedExtent = packedExtent;
+            route.publishedAt = now;
             published = YES;
         }
     }

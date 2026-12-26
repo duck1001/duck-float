@@ -1,11 +1,11 @@
 Package: com.duck.splitview
-Name: Duck 浮窗
+Name: FloatDock
 Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
 Conflicts: com.Axs.gracesplit, com.iosdump.gracesplit
 Replaces: com.Axs.gracesplit, com.iosdump.gracesplit
-Description: 自由浮窗增强：Arc 圆盘、内外键盘、阴影自定义、通知下拉与四角等比缩放与侧边窗口调度。
+Description: FloatDock 自由浮窗增强：Arc 圆盘、内外键盘、阴影自定义、通知下拉与四角等比缩放与侧边窗口调度。
 Maintainer: iosdump
 Author: iosdump
 Section: Tweaks
 Architecture: iphoneos-arm64e
-Version: 0.0.2
+Version: 0.0.3
