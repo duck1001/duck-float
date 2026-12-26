@@ -7,6 +7,7 @@
 static NSMutableArray<_G573996df *> *pending;
 static BOOL usingRail, previousRight;
 static CGFloat previousY;
+static BOOL GSVisibleFloat(_G573996df *item);
 
 typedef struct {
     CGFloat edge, top, width, height, gap;
@@ -274,15 +275,6 @@ void GSScheduleLayout(_G554d6b94 *panel) {
         cell.controls.center = CGPointMake(half, 13);
         CGFloat badge = r.height < 64 ? 0 : MIN(22, floor(r.height * .19));
         cell.badge.frame = CGRectMake(half - badge / 2, r.height - badge - 5, badge, badge);
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        cell.ring.frame = cell.ringMask.frame = cell.bounds;
-        cell.ringMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(cell.bounds, 1.5, 1.5)
-                                                      cornerRadius:radius - 1.5].CGPath;
-        CGFloat diagonal = ceil(hypot(r.width, r.height));
-        cell.ringGradient.bounds = CGRectMake(0, 0, diagonal, diagonal);
-        cell.ringGradient.position = CGPointMake(half, r.height / 2);
-        [CATransaction commit];
         GSAttach(cell);
         y += stride;
     }
