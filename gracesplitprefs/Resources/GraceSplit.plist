@@ -32,53 +32,13 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>浮窗与操作</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>默认居中</string>
-			<key>subtitle</key>
-			<string>新窗口默认在屏幕中央打开。</string>
-			<key>key</key>
-			<string>duckCenter</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>default</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>sfSymbol</key>
-			<string>scope</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>记忆窗口位置与大小</string>
-			<key>subtitle</key>
-			<string>所有 App 共用主窗布局；横竖屏分别记忆。</string>
-			<key>key</key>
-			<string>rememberFloatLayout</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>default</key>
-			<true/>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>sfSymbol</key>
-			<string>scope</string>
+			<string>设置</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>浮窗设置</string>
+			<string>浮窗</string>
 			<key>sfSymbol</key>
 			<string>rectangle.on.rectangle</string>
 			<key>duckPage</key>
@@ -88,43 +48,7 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>打开方式</string>
-			<key>sfSymbol</key>
-			<string>arrow.up.forward.app</string>
-			<key>duckPage</key>
-			<string>GSOpenPrefsController</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>手势操作</string>
-			<key>sfSymbol</key>
-			<string>hand.tap</string>
-			<key>duckPage</key>
-			<string>GSGesturePrefsController</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>窗口调度</string>
-			<key>sfSymbol</key>
-			<string>sidebar.left</string>
-			<key>duckPage</key>
-			<string>GSSchedulePrefsController</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>功能设置</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>Arc 圆盘启动器</string>
+			<string>Arc</string>
 			<key>sfSymbol</key>
 			<string>circle.grid.3x3</string>
 			<key>subtitle</key>
@@ -136,37 +60,11 @@
 			<key>cell</key>
 			<string>PSLinkCell</string>
 			<key>label</key>
-			<string>主浮窗阴影</string>
+			<string>功能设置</string>
 			<key>sfSymbol</key>
-			<string>square.on.square</string>
-			<key>subtitle</key>
-			<string>仅为主浮窗设置阴影，侧边预览不显示阴影。</string>
+			<string>gearshape</string>
 			<key>duckPage</key>
-			<string>GSShadowPrefsController</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>App 内／外键盘</string>
-			<key>sfSymbol</key>
-			<string>keyboard</string>
-			<key>subtitle</key>
-			<string>全局模式、按应用覆盖与键盘避让。</string>
-			<key>duckPage</key>
-			<string>GSKeyboardPrefsController</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>label</key>
-			<string>通知横幅下拉</string>
-			<key>sfSymbol</key>
-			<string>bell.badge</string>
-			<key>subtitle</key>
-			<string>独立于通知点击的长距离下拉动作。</string>
-			<key>duckPage</key>
-			<string>GSNotificationPrefsController</string>
+			<string>GSFunctionsPrefsController</string>
 		</dict>
 		<dict>
 			<key>cell</key>

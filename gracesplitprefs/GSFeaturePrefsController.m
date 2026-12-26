@@ -280,13 +280,35 @@ static GSFPModel *GSFPInstall(UITableViewController *owner, NSString *title) {
 - (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; GSFPModel *m=objc_getAssociatedObject(self,&GSFPModelKey); [m reload]; [self.tableView reloadData]; } \
 - (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [(GSFPModel *)objc_getAssociatedObject(self,&GSFPModelKey) flush]; }
 
+static GSFPRow *GSPrefsLink(UITableViewController *owner, NSString *title, Class destination) {
+    GSFPRow *row = GSFPR(title, nil, 4);
+    __weak UITableViewController *weakOwner = owner;
+    row.action = ^{ [weakOwner.navigationController pushViewController:[[destination alloc] init] animated:YES]; };
+    return row;
+}
+
+@implementation GSFunctionsPrefsController
+GSFP_LIFECYCLE
+- (void)viewDidLoad {
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"功能设置");
+    [m.sections addObject:GSFPSectionMake(nil,nil,@[
+        GSPrefsLink(self,@"App 内／外键盘",GSKeyboardPrefsController.class),
+        GSPrefsLink(self,@"通知横幅下拉",GSNotificationPrefsController.class)])];
+}
+@end
+
 @implementation GSFloatPrefsController
 GSFP_LIFECYCLE
 - (void)viewDidLoad {
-    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"浮窗设置"); m.requiresMaster=YES;
+    [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"浮窗"); m.requiresMaster=YES;
     [m.sections addObject:GSFPSectionMake(@"窗口布局",nil,@[
         GSFPToggle(@"默认居中",@"duckCenter",@"没有记忆数据时在屏幕中央打开。已有记录优先。"),
         GSFPToggle(@"共享位置与大小",@"rememberFloatLayout",@"所有 App 共用上次手动调整的主窗位置与大小。横竖屏分开保存，侧边预览不计入。")])];
+    [m.sections addObject:GSFPSectionMake(@"操作与外观",nil,@[
+        GSPrefsLink(self,@"打开方式",GSOpenPrefsController.class),
+        GSPrefsLink(self,@"手势操作",GSGesturePrefsController.class),
+        GSPrefsLink(self,@"窗口调度",GSSchedulePrefsController.class),
+        GSPrefsLink(self,@"主浮窗阴影",GSShadowPrefsController.class)])];
     [m.sections addObject:GSFPSectionMake(@"关闭浮窗",nil,@[
         GSFPToggle(@"甩出关闭",@"throwClose",@"将浮窗向上甩出屏幕即可关闭。"),
         GSFPToggle(@"关闭时保留后台",@"duckKeep",@"开启时只关闭浮窗。关闭此选项会请求退出 App，未保存的内容可能丢失。")])];

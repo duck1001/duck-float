@@ -4,6 +4,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/message.h>
 #import <notify.h>
+#import "GraceSplit.h"
 #import "GSFloatFeatures.h"
 #import "GSArcGeometry.h"
 #import "GSExternalKeyboard.h"
@@ -13,8 +14,6 @@
 
 /* Use the same main-display scene as floating apps. No key windows, event
  * replay, sound or haptics. Touch windows are limited to the two corners. */
-extern id gsSceneManager(void);
-extern UIWindow *gsWindowWithScene(Class cls, UIWindowScene *scene);
 static GSArcPoint GSArcLocal(CGPoint p) { return (GSArcPoint){p.x, p.y}; }
 static CGPoint GSArcCGPoint(GSArcPoint p) { return CGPointMake(p.x, p.y); }
 static NSString *const GSArcDomain = @"com.duck.splitview";
@@ -178,18 +177,15 @@ static NSString *GSArcFrontmostBundle(void) {
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeBottom; }
 @end
 
-@interface GSArcHotspotWindow : UIWindow @end
+@interface GSArcHotspotWindow : UIWindow
+@property (nonatomic, weak) UIView *hotspot;
+@end
 @implementation GSArcHotspotWindow
 - (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    if (!self.userInteractionEnabled || self.hidden) return NO;
-    UIView *root = self.rootViewController.view;
-    return root && [root pointInside:[root convertPoint:point fromView:self] withEvent:event];
-}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (![self pointInside:point withEvent:event]) return nil;
-    UIView *v = [super hitTest:point withEvent:event];
-    return v == self ? nil : v;
+    if (!self.userInteractionEnabled || self.hidden || !CGRectContainsPoint(self.bounds, point)) return nil;
+    UIView *hotspot = self.hotspot;
+    return [hotspot hitTest:[hotspot convertPoint:point fromView:self] withEvent:event];
 }
 @end
 
@@ -330,7 +326,7 @@ static NSString *GSArcFrontmostBundle(void) {
 @property (nonatomic, weak) GSArcManager *manager;
 @end
 @implementation GSArcSurfaceController
-- (void)loadView { self.view = [[GSArcSurfaceView alloc] initWithFrame:UIScreen.mainScreen.bounds]; }
+- (void)loadView { self.view = [UIView new]; self.view.backgroundColor = UIColor.clearColor; }
 - (BOOL)shouldAutorotate { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self.manager surfaceDidLayout]; }
@@ -419,7 +415,8 @@ static NSString *GSArcFrontmostBundle(void) {
 @interface GSArcManager ()
 @property (nonatomic, strong) GSArcDrawingWindow *drawingWindow;
 @property (nonatomic, strong) NSArray<GSArcHotspotWindow *> *hotspotWindows;
-@property (nonatomic, strong) NSArray<GSArcGestureRecognizer *> *gestures;
+@property (nonatomic, strong) NSArray<GSArcGestureRecognizer *> *gestures, *nativeGestures;
+@property (nonatomic) NSInteger lastOrientation;
 @property (nonatomic, strong) NSTimer *guardTimer;
 @property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *rings;
 @property (nonatomic, strong) NSDictionary *selectedItem;
@@ -486,7 +483,8 @@ static NSString *GSArcFrontmostBundle(void) {
     return [self.surface convertPoint:fixed fromCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
 }
 - (BOOL)acceptTouchAt:(CGPoint)point right:(BOOL)right {
-    if (!self.drawingWindow || self.drawingWindow.hidden) return NO;
+    if (!self.drawingWindow || self.drawingWindow.hidden || self.surface.bounds.size.width <= 1 ||
+        self.surface.bounds.size.height <= 1) return NO;
     NSInteger side = self.configuration.side;
     if ((side == 0 && right) || (side == 1 && !right)) return NO;
     if (!GSArcContainsTrigger([self geometryForRight:right], point.x, point.y) || ![self canUse]) return NO;
@@ -509,16 +507,17 @@ static NSString *GSArcFrontmostBundle(void) {
 }
 - (void)ensureWindows {
     UIWindowScene *scene = [self mainScene];
-    if (self.drawingWindow && self.drawingWindow.windowScene == scene) return;
+    if (!scene || self.drawingWindow.windowScene == scene) return;
     if (self.drawingWindow) {
         [self dismiss]; self.drawingWindow.hidden = YES;
         for (GSArcGestureRecognizer *gesture in self.gestures) [gesture.view removeGestureRecognizer:gesture];
+        for (GSArcGestureRecognizer *gesture in self.nativeGestures) [gesture.view removeGestureRecognizer:gesture];
+        self.nativeGestures = nil;
         for (UIWindow *window in self.hotspotWindows) window.hidden = YES;
         self.hotspotWindows = nil; self.gestures = nil; self.surface = nil; self.drawingWindow = nil;
     }
-    if (!scene && !UIApplication.sharedApplication.windows.count) return;
     self.drawingWindow = (GSArcDrawingWindow *)gsWindowWithScene(GSArcDrawingWindow.class, scene);
-    self.drawingWindow.frame = scene ? scene.coordinateSpace.bounds : UIScreen.mainScreen.bounds;
+    self.drawingWindow.frame = scene.coordinateSpace.bounds;
     // Drawing only. Keep the dial readable above free windows (+20) and shelf
     // (+50) without intercepting hits or competing with system alert windows.
     self.drawingWindow.windowLevel = UIWindowLevelStatusBar + 60;
@@ -526,39 +525,53 @@ static NSString *GSArcFrontmostBundle(void) {
     self.drawingWindow.userInteractionEnabled = NO;
     GSArcSurfaceController *controller = [GSArcSurfaceController new]; controller.manager = self;
     self.drawingWindow.rootViewController = controller;
-    self.surface = (GSArcSurfaceView *)controller.view;
-    NSMutableArray *windows = [NSMutableArray array], *gestures = [NSMutableArray array];
+    self.surface = [[GSArcSurfaceView alloc] initWithFrame:CGRectZero];
+    [controller.view addSubview:self.surface];
+    NSMutableArray *windows = [NSMutableArray array], *gestures = [NSMutableArray array], *native = [NSMutableArray array];
     for (int right = 0; right < 2; right++) {
         GSArcHotspotWindow *window = (GSArcHotspotWindow *)gsWindowWithScene(GSArcHotspotWindow.class, scene);
-        window.backgroundColor = UIColor.clearColor; window.windowLevel = UIWindowLevelStatusBar + 3;
+        window.backgroundColor = UIColor.clearColor; window.windowLevel = UIWindowLevelStatusBar + 55;
         UIViewController *root = [GSArcHotspotController new];
         GSArcHotspotView *view = [[GSArcHotspotView alloc] initWithFrame:CGRectZero];
-        view.manager = self; view.right = right; root.view = view; window.rootViewController = root;
-        GSArcGestureRecognizer *gesture = [[GSArcGestureRecognizer alloc] initWithTarget:self action:@selector(gestureChanged:)];
-        gesture.manager = self; gesture.right = right; gesture.delegate = gesture;
-        gesture.cancelsTouchesInView = YES; gesture.delaysTouchesBegan = NO; gesture.delaysTouchesEnded = NO;
-        gesture.requiresExclusiveTouchType = YES; gesture.allowedTouchTypes = @[@(UITouchTypeDirect)];
-        [view addGestureRecognizer:gesture]; [windows addObject:window]; [gestures addObject:gesture];
+        view.manager = self; view.right = right;
+        window.rootViewController = root;
+        [root.view addSubview:view];
+        window.hotspot = view;
+        for (int input = 0; input < 2; input++) {
+            GSArcGestureRecognizer *gesture = [[GSArcGestureRecognizer alloc] initWithTarget:self action:@selector(gestureChanged:)];
+            gesture.manager = self; gesture.right = right; gesture.delegate = gesture;
+            gesture.cancelsTouchesInView = YES; gesture.delaysTouchesBegan = NO; gesture.delaysTouchesEnded = NO;
+            gesture.requiresExclusiveTouchType = YES; gesture.allowedTouchTypes = @[@(UITouchTypeDirect)];
+            [((input == 0) ? gestures : native) addObject:gesture];
+        }
+        [windows addObject:window];
     }
-    self.hotspotWindows = windows; self.gestures = gestures;
+    self.hotspotWindows = windows; self.gestures = gestures; self.nativeGestures = native;
     [self.drawingWindow layoutIfNeeded]; [self surfaceDidLayout];
 }
 - (void)surfaceDidLayout {
     if (self.layingOut || !self.surface || self.hotspotWindows.count != 2) return;
     self.layingOut = YES;
-    CGSize size = self.surface.bounds.size; UIEdgeInsets safe = self.surface.safeAreaInsets;
-    if (!CGSizeEqualToSize(size, self.lastSize) || !UIEdgeInsetsEqualToEdgeInsets(safe, self.lastInsets)) {
-        [self dismiss]; self.lastSize = size; self.lastInsets = safe;
-    }
-    for (int right = 0; right < 2; right++) {
-        GSArcGeometry g = [self geometryForRight:right];
-        CGRect rect = CGRectMake(right ? g.width - g.triggerSize : 0, g.height - g.triggerSize,
-                                 g.triggerSize, g.triggerSize);
-        id<UICoordinateSpace> space = self.drawingWindow.windowScene.coordinateSpace ?: UIScreen.mainScreen.coordinateSpace;
-        rect = [self.surface convertRect:rect toCoordinateSpace:space];
-        GSArcHotspotWindow *window = self.hotspotWindows[right];
-        if (!CGRectEqualToRect(window.frame, rect)) window.frame = rect;
-        [window.rootViewController.view setNeedsDisplay];
+    GSWindowLayout host = gsWindowGeom(self.drawingWindow);
+    CGSize size = host.size;
+    if (size.width > 1 && size.height > 1) {
+        BOOL changed = host.orientation != self.lastOrientation || !CGSizeEqualToSize(size, self.lastSize);
+        [UIView performWithoutAnimation:^{
+            gsPlaceSidebarWindow((CGRect){CGPointZero, size}, self.drawingWindow, self.surface);
+            UIEdgeInsets safe = self.surface.safeAreaInsets;
+            if (changed || !UIEdgeInsetsEqualToEdgeInsets(safe, self.lastInsets)) {
+                [self dismiss];
+                self.lastOrientation = host.orientation; self.lastSize = size; self.lastInsets = safe;
+            }
+            for (int right = 0; right < 2; right++) {
+                GSArcGeometry g = [self geometryForRight:right];
+                CGRect rect = CGRectMake(right ? g.width - g.triggerSize : 0, g.height - g.triggerSize,
+                                         g.triggerSize, g.triggerSize);
+                GSArcHotspotWindow *window = self.hotspotWindows[right];
+                gsPlaceSidebarWindow(rect, window, window.hotspot);
+                [window.hotspot setNeedsDisplay];
+            }
+        }];
     }
     self.layingOut = NO;
 }
@@ -581,19 +594,26 @@ static NSString *GSArcFrontmostBundle(void) {
         BOOL sideEnabled = self.configuration.side == 2 || self.configuration.side == (NSInteger)index;
         GSArcHotspotWindow *marker = self.hotspotWindows[index];
         GSArcGestureRecognizer *gesture = self.gestures[index];
-        // Exactly one recipient per side. In native mode the corner markers
-        // draw only; both touch delays are off and a short tap never recognizes.
-        UIView *recipient = usable && sideEnabled ? (system ?: marker.rootViewController.view) : nil;
+        // The system gesture view can exist without receiving corner touches.
+        // Keep dedicated corners available, even when native input is requested.
+        UIView *recipient = usable && sideEnabled ? marker.hotspot : nil;
         if (gesture.view != recipient) {
-            if (self.owner) [self dismiss];
+            if (self.owner == gesture) [self dismiss];
             [gesture.view removeGestureRecognizer:gesture];
-            if (recipient) [recipient addGestureRecognizer:gesture];
+            [recipient addGestureRecognizer:gesture];
         }
-        marker.userInteractionEnabled = usable && sideEnabled && !system;
+        GSArcGestureRecognizer *native = self.nativeGestures[index];
+        UIView *nativeRecipient = usable && sideEnabled ? system : nil;
+        if (native.view != nativeRecipient) {
+            if (self.owner == native) [self dismiss];
+            [native.view removeGestureRecognizer:native];
+            [nativeRecipient addGestureRecognizer:native];
+        }
+        marker.userInteractionEnabled = usable && sideEnabled;
         marker.hidden = !usable || !sideEnabled;
     }
     // Retry early initialization as well as missing foreground notifications.
-    BOOL needsTimer = self.configuration.enabled && ((usable && !self.drawingWindow) ||
+    BOOL needsTimer = self.configuration.enabled && (!self.drawingWindow ||
         (self.configuration.excluded.count && GSCanPresentFloatingUI()));
     if (!needsTimer) { [self.guardTimer invalidate]; self.guardTimer = nil; }
     else if (!self.guardTimer) {

@@ -1,5 +1,9 @@
 #import <UIKit/UIKit.h>
 
+@interface GSFunctionsPrefsController : UITableViewController
+@property (nonatomic, strong) id specifier;
+@end
+
 @interface GSFloatPrefsController : UITableViewController
 @property (nonatomic, strong) id specifier;
 - (instancetype)initWithSpecifier:(id)specifier;

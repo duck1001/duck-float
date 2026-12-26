@@ -25,13 +25,8 @@
     if (self.presentedViewController || !self.view.window) return;
     NSDictionary *pages = @{
         @"GSFloatPrefsController": [GSFloatPrefsController class],
-        @"GSOpenPrefsController": [GSOpenPrefsController class],
-        @"GSGesturePrefsController": [GSGesturePrefsController class],
-        @"GSSchedulePrefsController": [GSSchedulePrefsController class],
         @"GSArcPrefsController": [GSArcPrefsController class],
-        @"GSShadowPrefsController": [GSShadowPrefsController class],
-        @"GSKeyboardPrefsController": [GSKeyboardPrefsController class],
-        @"GSNotificationPrefsController": [GSNotificationPrefsController class],
+        @"GSFunctionsPrefsController": [GSFunctionsPrefsController class],
     };
     Class cls = pages[page];
     if (!cls) return;

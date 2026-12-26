@@ -13,6 +13,7 @@ SB = ROOT / 'gracesplit'
 PREF = ROOT / 'gracesplitprefs'
 DOMAIN = 'com.duck.splitview'
 VER = '0.0.3'
+PACKAGE_VER = VER + '-1'
 NAME = 'FloatDock'
 
 
@@ -57,7 +58,7 @@ files = {p: p.read_text() for p in paths}
 clean = {p: balanced(p, source) for p, source in files.items()}
 print('OK  Objective-C / header structural checks:', len(paths))
 control = dict(line.split(': ', 1) for line in (ROOT / 'control').read_text().splitlines() if ': ' in line)
-check((control['Package'], control['Version'], control['Name']) == (DOMAIN, VER, NAME), 'control')
+check((control['Package'], control['Version'], control['Name']) == (DOMAIN, PACKAGE_VER, NAME), 'control')
 info = load('gracesplitprefs/Resources/Info.plist')
 entry = load('layout/Library/PreferenceLoader/Preferences/gracesplit.plist')['entry']
 check(info['CFBundleIdentifier'] == DOMAIN + '.prefs' and info['CFBundleDisplayName'] == NAME, 'Info')
@@ -73,7 +74,8 @@ for r in keys:
     check(r.get('defaults') == DOMAIN and r.get('PostNotification') == DOMAIN+'.settingschanged', r['key'])
 defaults = {r['key']:r.get('default') for r in keys}
 feature_defaults = (PREF/'GSFeaturePrefsController.m').read_text()
-check(all(defaults.get(k) is True for k in ('enabled','rememberFloatLayout','duckCenter')), 'root startup defaults')
+check(defaults == {'enabled': True}, 'root startup defaults')
+check(feature_defaults.count('GSFPToggle(@"默认居中",@"duckCenter"') == 1, 'single center toggle')
 for key in ('holdPair','duckKeep','duckCorner','duckTapClose','duckBottom'):
     check(re.search(r'@"'+key+r'":@YES', feature_defaults), 'feature default '+key)
 check(re.search(r'@"duckSchedule":@YES', feature_defaults) and
@@ -84,12 +86,15 @@ check(not set(defaults).intersection({'compactKeyboard','kbToolbar','kbWxGlobe',
 links = [r for r in rows if r['cell']=='PSLinkCell']
 check(all('detail' not in r for r in links), 'custom UIKit pages must bypass Preferences factory')
 detail = {r['duckPage'] for r in links}
-expected = {'GSFloatPrefsController','GSOpenPrefsController','GSGesturePrefsController','GSSchedulePrefsController',
-            'GSArcPrefsController','GSKeyboardPrefsController','GSNotificationPrefsController','GSShadowPrefsController'}
-check(expected == detail, 'custom settings pages')
+primary = {'GSFloatPrefsController', 'GSArcPrefsController', 'GSFunctionsPrefsController'}
+secondary = {'GSOpenPrefsController','GSGesturePrefsController','GSSchedulePrefsController',
+             'GSKeyboardPrefsController','GSNotificationPrefsController','GSShadowPrefsController'}
+expected = primary | secondary
+check(detail == primary and [r['label'] for r in links] == ['浮窗','Arc','功能设置'], 'three settings entries')
 root = files[PREF/'GraceSplitListController.m']
 check('didSelectRowAtIndexPath:' in root and 'initWithRootViewController:child' in root and 'footerText' not in root, 'settings navigation')
-for page in expected: check('@"'+page+'": ['+page+' class]' in root, 'route '+page)
+for page in primary: check('@"'+page+'": ['+page+' class]' in root, 'route '+page)
+for page in secondary: check(re.search(r'GSPrefsLink\(self,[^,]+,'+page+r'\.class\)', feature_defaults), 'subpage '+page)
 prefs = '\n'.join(s for p,s in files.items() if p.parent == PREF and p.suffix == '.m')
 for cls in expected:
     check(prefs.count('@implementation '+cls) == 1, cls)
@@ -115,6 +120,22 @@ for name in defined:
     check(count == 1, f'{name} definitions: {count}')
 check(len(defined) >= 23, 'extension interface scan')
 scheduler = files[SB/'GSScheduler.m']
+check('panel.right ? inset : r.width - badge - inset' in scheduler, 'preview badge opposite rail')
+check('gsFloatCornerRadius(cell.item.scale)' in scheduler, 'preview shares main radius')
+for height in range(30, 201):
+    for width in (56, 78, 100):
+        badge = min(22, int(min(width, height) * .32))
+        radius = min(48, min(width, height) * .42)
+        inset = max(5, int(radius * .30 + .9999))
+        left, right, y = inset, width - badge - inset, height - badge - inset
+        check(left < right and left + right + badge == width and y > 0, 'mirrored badge within preview')
+check(not any(x in runtime for x in ('gsUpdateRing(', 'gsStartRingSpin(', 'ringGradient')), 'removed float progress ring')
+restore = files[SB/'GraceSplit03.m'].split('void gsSetMinimized(', 1)[1].split('void gsCloseItemForBundle(', 1)[0]
+check(restore.index('gsLayoutFloatWindow(item);') < restore.index('window.hidden = NO;'), 'relayout before reveal')
+arc = files[SB/'GSArcLauncher.m']
+check('gsPlaceSidebarWindow(rect, window, window.hotspot)' in arc and 'marker.hotspot : nil' in arc,
+      'Arc hit target and drawing share host geometry')
+
 for symbol in ('GSScheduleInsets','GSScheduleTopInset','GSScheduleSwitchSide'):
     check(symbol+'(' in scheduler, 'scheduler definition '+symbol)
 required = {

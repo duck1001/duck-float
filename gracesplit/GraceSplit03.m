@@ -334,9 +334,14 @@ layoutItems:
     if (gsPanel.window && !gsPanel.window.hidden) {
         GSHostLayout host = gsCurrentGeometry();
         if (host.orientation != gsPanel.hostSeen) {
-            [UIView animateWithDuration:0.35 delay:0 options:0 animations:^{
-                gsLayoutSidebar(YES);
-            } completion:nil];
+            if (gsDuckSchedule) {
+                // Keep the hit region and transformed preview in the same coordinate space.
+                [UIView performWithoutAnimation:^{ gsLayoutSidebar(YES); }];
+            } else {
+                [UIView animateWithDuration:0.35 delay:0 options:0 animations:^{
+                    gsLayoutSidebar(YES);
+                } completion:nil];
+            }
         }
     }
     // Also run on the free-only goto layoutItems path, after legacy split work.
@@ -404,7 +409,6 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
         item.awaitingFirstFrame = NO;
         if (freeRestore) GSRestoreFloatLayout(item);
         if (scheduled) {
-            window.hidden = NO; // Explicit restore only; rotation of a preview must not foreground it.
             NSInteger orientation = gsPickOrientation(item, gsWindowGeom(window).orientation);
             if (orientation != item.orientation) {
                 item.orientation = orientation;
@@ -413,9 +417,11 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
             // The source can still be in a rail cell while rotation was skipped.
             // Always reattach even if the original cell disappeared during a reload.
             if (item.sceneView.superview != item.clip) [item.clip insertSubview:item.sceneView atIndex:0];
+            // Layout in the current host orientation before exposing the old hidden window.
+            gsLayoutFloatWindow(item);
+            window.hidden = NO;
             if (item.raisedAt && item.raisedAt == gsRaiseSeq) GSScheduleRaised(item);
             else gsRaiseItem(item);
-            if (item.sceneView.superview != item.clip || CGRectIsEmpty(item.content.bounds)) gsLayoutFloatWindow(item);
         } else {
             gsLayoutFloatWindow(item);
             window.hidden = NO;

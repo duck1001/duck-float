@@ -344,8 +344,7 @@ void gsLayoutFloatWindow(_G573996df *item) {
     contentWidth = landscape ? screen.height : screen.width;
     contentHeight = landscape ? screen.width : screen.height;
     if (item.clip.clipsToBounds && !item.clip.layer.mask) {
-        CGFloat radius = round(item.scale * gsDisplayCornerRadius() * 10.0) / 10.0;
-        item.clip.layer.cornerRadius = MAX(8.0, radius);
+        item.clip.layer.cornerRadius = gsFloatCornerRadius(item.scale);
     }
     // Round the clip inward to physical pixels. Never expose systemBackground
     // from a half-point gap between the hosted surface and the rounded clip.
@@ -380,8 +379,6 @@ void gsLayoutFloatWindow(_G573996df *item) {
                                                      : UIAccessibilityTraitButton;
     BOOL coverHidden = !(item.scale <= 0.251 && !locked);
     item.cover.hidden = coverHidden;
-    BOOL under = gsIsSplitBundle(item);
-    gsUpdateRing(item, CGSizeMake(width, height), (!coverHidden) | under, under);
     CGFloat strip = 10.0;
     if (item.orientation != 3 && item.orientation != 4) {
         strip = MIN(MAX(10.0, round(item.scale * 54.0)), 24.0);
@@ -488,7 +485,7 @@ void gsRefreshPanelCells(void) {
             cell.controls = controls;
             __weak _Ga28eeb66 *weakCell = cell;
             cell.tap = [_G61912705 new];
-            cell.tap.block = (void (^)(void))^(UIPanGestureRecognizer *gesture) {
+            cell.tap.block = (void (^)(void))^(UITapGestureRecognizer *gesture) {
                 gsCellTap(weakCell, bundleId, gesture);
             };
             __block CGPoint dragGrab = CGPointZero;
@@ -1448,31 +1445,6 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
                                                                         action:@selector(fire:)]];
     [content insertSubview:cover aboveSubview:overlay];
     item.cover = cover;
-    cover.onTouch = ^(BOOL touching) {
-        gsItemAction(weakItem, touching);
-    };
-    NSArray *colors = gsIconColors(item.iconImage);
-    CALayer *ring = [CALayer layer];
-    ring.hidden = YES;
-    ring.opacity = 0.8;
-    CAGradientLayer *gradient = [CAGradientLayer layer];
-    gradient.type = kCAGradientLayerConic;
-    gradient.startPoint = CGPointMake(0.5, 0.5);
-    gradient.endPoint = CGPointMake(1.0, 0.5);
-    gradient.colors = @[(id)[colors[0] CGColor],
-                        (id)[colors[1] CGColor],
-                        (id)[colors[0] colorWithAlphaComponent:0.2].CGColor,
-                        (id)[colors[0] colorWithAlphaComponent:0.2].CGColor];
-    gradient.locations = @[@0, @0.45, @0.75, @1];
-    [ring addSublayer:gradient];
-    CAShapeLayer *ringMask = [CAShapeLayer layer];
-    ringMask.fillColor = NULL;
-    ringMask.strokeColor = UIColor.blackColor.CGColor;
-    ring.mask = ringMask;
-    [overlay.layer insertSublayer:ring atIndex:0];
-    item.ring = ring;
-    item.ringMask = ringMask;
-    item.ringGradient = gradient;
     UIView *grip0 = grips[0];
     UIView *grip1 = grips[1];
     _Ge4c26db8 *bottomClose = [_Ge4c26db8 new];

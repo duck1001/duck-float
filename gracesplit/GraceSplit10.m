@@ -549,12 +549,6 @@ void gsHomeButtonTapped(_G573996df *item) {
     }
 }
 
-void gsItemAction(_G573996df *item, int arg) {
-    if (item && arg) {
-        gsStartRingSpin(item);
-    }
-}
-
 void gsResetView(UIView *view) {
     view.transform = CGAffineTransformIdentity;
     view.alpha = 1.0;

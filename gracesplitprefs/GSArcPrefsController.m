@@ -313,7 +313,7 @@ static UIImage *GSAPIcon(NSString *bundle) {
     switch (section) {
         case 0: return @"从所选底角向屏幕内拖动，按方向与距离选择，松手执行。回到圆心或移出圆盘后松手取消。内置实现，不依赖第三方 Arc；不播放音效、不产生震动。锁屏或总开关关闭时不可用。";
         case 1: return @"工具在内、应用在外。停在箭头上 0.7 秒翻页，再移到图标松手。亮度、音量和手电筒可停留 1 秒调节。VPN 连接和录屏中显示红色。";
-        case 2: return @"默认使用独立底角热区，按下后向内滑约 20 点展开。热区会占用底角点击；可缩小范围或改用系统手势视图。旧版升级后若划不出，请关闭「优先使用系统手势视图」。边距只改变圆盘位置。";
+        case 2: return @"默认使用独立底角热区，按下后向内滑约 20 点展开。热区会占用底角点击，可缩小范围。开启系统手势接收时，独立热区仍保留。边距只改变圆盘位置。";
         case 4: return @"每向外一排多两个位置；屏幕较小时会自动缩放。";
         default: return @"录屏/屏幕镜像隐藏仅根据 UIScreen.isCaptured 及系统通知收起圆盘和热区；通知延迟或系统差异可能留下首帧，不能保证完全不可见。截图通知发生在截图之后，只能事后收起，不能阻止或移除本次截图中的圆盘。不使用内容保护机制。排除列表非空但无法读取前台 App 时，为避免误触会保守暂停圆盘。";
     }
@@ -387,7 +387,7 @@ static UIImage *GSAPIcon(NSString *bundle) {
         if (row == 1) return [self sliderCell:@"arcEdgeMargin" minimum:0 maximum:40 fallback:9];
         if (row == 2) return [self sliderCell:@"arcSensitivity" minimum:.5 maximum:2 fallback:1];
         if (row == 3) return [self segmentCell:@"arcTriggerShape" title:@"触发区形状" items:@[@"扇形", @"圆角矩形"] fallback:0];
-        return [self switchCell:@"arcUseSystemGesture" title:@"优先使用系统手势视图" fallback:NO];
+        return [self switchCell:@"arcUseSystemGesture" title:@"同时接收系统手势" fallback:NO];
     }
     if (section == 4) {
         if (row == 0) return [self sliderCell:@"arcFirstRow" minimum:4 maximum:7 fallback:6];

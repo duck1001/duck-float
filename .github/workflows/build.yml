@@ -1,4 +1,4 @@
-name: Build FloatDock 0.0.3 (roothide)
+name: Build FloatDock 0.0.3-1 (roothide)
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ on:
       - 'gracesplitprefs/**'
       - 'layout/**'
       - 'tools/**'
-      - 'tests/check_source.py'
+      - 'tests/**'
 
 permissions:
   contents: read
@@ -71,6 +71,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tests/check_source.py
+          for src in tests/arc_core.c tests/duck_gestures.c; do
+            clang -std=c11 -Wall -Wextra -Werror "$src" -lm -o "$RUNNER_TEMP/floatdock-test"
+            "$RUNNER_TEMP/floatdock-test"
+          done
           xcodebuild -version
           sw_vers
           echo "SDK set:"
@@ -95,17 +99,19 @@ jobs:
           test -n "$deb"
           echo "Built: $deb"
           echo "DEB_PATH=$deb" >> "$GITHUB_ENV"
+          test "$(dpkg-deb -f "$deb" Package)" = com.duck.splitview
+          test "$(dpkg-deb -f "$deb" Version)" = 0.0.3-1
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           mkdir -p artifacts
-          cp "$deb" artifacts/FloatDock_0.0.3_roothide.deb
-          (cd artifacts && shasum -a 256 FloatDock_0.0.3_roothide.deb > SHA256SUMS)
+          cp "$deb" artifacts/FloatDock_0.0.3-1_roothide.deb
+          (cd artifacts && shasum -a 256 FloatDock_0.0.3-1_roothide.deb > SHA256SUMS)
           cat artifacts/SHA256SUMS
 
       - name: Upload roothide deb
         uses: actions/upload-artifact@v4
         with:
-          name: floatdock-0.0.3-roothide
+          name: floatdock-0.0.3-1-roothide
           path: artifacts/
           if-no-files-found: error
           retention-days: 30

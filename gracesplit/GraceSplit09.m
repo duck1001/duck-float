@@ -218,7 +218,10 @@ void gsSplitCardTimerTick(NSTimer *timer, NSString *top, NSString *bottom, UIWin
     }
     if (ready || elapsed >= 3.0) {
         [timer invalidate];
-        [UIView animateWithDuration:0.2 animations:^{
+        [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? .11 : .20 delay:0
+            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseInOut animations:^{
+            gradient.alpha = 0;
+            card.alpha = 0;
             other.alpha = 0;
             label.alpha = 0;
             button.alpha = 0;

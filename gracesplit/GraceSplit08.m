@@ -582,12 +582,15 @@ UIButton *gsControlButton(UIColor *color, NSString *symbol, _G61912705 *target) 
     return button;
 }
 
-void gsCellTap(_Ga28eeb66 *cell, NSString *bundleId, UIPanGestureRecognizer *gesture) {
+void gsCellTap(_Ga28eeb66 *cell, NSString *bundleId, UITapGestureRecognizer *gesture) {
     if (!cell || (gsDuckSchedule && (!GSCanPresentFloatingUI() || !cell.item.minimized ||
                                      cell.item != gsItemsByBundle[bundleId]))) {
         return;
     }
-    if ([gesture locationInView:cell].y > cell.dotsBottom) {
+    CGPoint point = [gesture locationInView:cell];
+    BOOL controlsHit = gsDuckSchedule ? CGRectContainsPoint(CGRectInset(cell.dots.frame, -9, -6), point)
+                                      : point.y <= cell.dotsBottom;
+    if (!controlsHit) {
         gsSetMinimized(bundleId, NO, nil, nil);
     } else {
         gsSetCellControlsVisible(cell, cell.controls.hidden);
@@ -1451,7 +1454,7 @@ void gsSwitchSplitCardAnimated(NSString *oldId, NSString *newId) {
     UIImageView *oldIcon = [card viewWithTag:2];
     UILabel *label = [card viewWithTag:3];
     UIButton *close = [card viewWithTag:4];
-    gradientView.alpha = 1.0;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     CAGradientLayer *wash = gsToneGradientLayer(card);
     CALayer *oldWash = nil;
     for (CALayer *layer in card.layer.sublayers) {
@@ -1465,12 +1468,11 @@ void gsSwitchSplitCardAnimated(NSString *oldId, NSString *newId) {
     oldWash.opacity = 0;
     [CATransaction commit];
     card.backgroundColor = color;
-    [UIView animateWithDuration:0.15 animations:^{
+    UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseInOut;
+    [UIView animateWithDuration:reduceMotion ? .11 : .30 delay:0 options:options animations:^{
+        gradientView.alpha = 1;
         gsFadeViewsOut(label, close);
-    }];
-    [UIView animateWithDuration:0.3 delay:0
-                        options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-        gsLayoutSplitCardAnimation(card, oldIcon, other, topFrame, bottomFrame);
+        if (!reduceMotion) gsLayoutSplitCardAnimation(card, oldIcon, other, topFrame, bottomFrame);
     } completion:nil];
     double start = CACurrentMediaTime();
     NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES

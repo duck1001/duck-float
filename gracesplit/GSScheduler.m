@@ -244,9 +244,9 @@ void GSScheduleLayout(_G554d6b94 *panel) {
     panel.right = gsDuckRight;
     panel.barArea.hidden = YES;
     panel.expanded = panel.cells.count > 0 && GSCanPresentFloatingUI();
-    panel.window.hidden = !panel.expanded;
-    if (!panel.expanded) return;
+    if (!panel.expanded) { panel.window.hidden = YES; return; }
     GSWindowLayout host = gsWindowGeom(panel.window);
+    if (host.size.width <= 0 || host.size.height <= 0) return;
     panel.hostSeen = host.orientation;
     GSRail r = GSMetrics(host.size);
     CGFloat stride = r.height + r.gap;
@@ -265,17 +265,22 @@ void GSScheduleLayout(_G554d6b94 *panel) {
     for (_Ga28eeb66 *cell in panel.cells) {
         cell.frame = CGRectMake(4, y, r.width, r.height);
         cell.clip.frame = cell.shield.frame = cell.bounds;
-        CGFloat radius = MIN(12, r.height * .2);
+        CGFloat radius = MIN(gsFloatCornerRadius(cell.item.scale), MIN(r.width, r.height) * .42);
         cell.clip.layer.cornerRadius = cell.shield.layer.cornerRadius = radius;
+        cell.clip.layer.cornerCurve = cell.shield.layer.cornerCurve = kCACornerCurveContinuous;
+        cell.shield.clipsToBounds = YES;
         GSApplyPreviewShadow(cell, cell.bounds, radius, YES);
         CGFloat half = r.width / 2;
         [cell.dots sizeToFit];
         cell.dots.center = CGPointMake(half, MIN(10, r.height * .17));
         cell.dotsBottom = MIN(24, floor(r.height * .38));
         cell.controls.center = CGPointMake(half, 13);
-        CGFloat badge = r.height < 64 ? 0 : MIN(22, floor(r.height * .19));
-        cell.badge.frame = CGRectMake(half - badge / 2, r.height - badge - 5, badge, badge);
+        CGFloat badge = MIN(22, floor(MIN(r.width, r.height) * .32));
+        CGFloat inset = MAX(5, ceil(radius * .30));
+        CGFloat badgeX = panel.right ? inset : r.width - badge - inset;
+        cell.badge.frame = CGRectMake(badgeX, r.height - badge - inset, badge, badge);
         GSAttach(cell);
         y += stride;
     }
+    panel.window.hidden = NO;
 }

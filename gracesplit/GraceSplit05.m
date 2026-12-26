@@ -82,66 +82,6 @@ BOOL gsIsSplitBundle(_G573996df *item) {
     return [item.bundleId isEqualToString:gsFocusedBundleId];
 }
 
-void gsUpdateRing(_G573996df *item, CGSize size, BOOL show, BOOL spin) {
-    if (!item.ring) {
-        return;
-    }
-    if (!show) {
-        if (!item.ring.hidden) {
-            item.ring.hidden = YES;
-            [item.ringGradient removeAnimationForKey:@"spin"];
-        }
-        return;
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    item.ring.frame = CGRectMake(0, 0, size.width, size.height);
-    item.ringMask.frame = CGRectMake(0, 0, size.width, size.height);
-    item.ringMask.lineWidth = 3.0;
-    CGRect inset = CGRectInset(CGRectMake(0, 0, size.width, size.height), 1.5, 1.5);
-    double radius = item.clip.layer.cornerRadius - 1.5;
-    if (radius < 1.0) {
-        radius = 1.0;
-    }
-    item.ringMask.path = [UIBezierPath bezierPathWithRoundedRect:inset
-                                                    cornerRadius:radius].CGPath;
-    double side = ceil(hypot(size.width, size.height));
-    item.ringGradient.bounds = CGRectMake(0, 0, side, side);
-    item.ringGradient.position = CGPointMake(size.width * 0.5, size.height * 0.5);
-    BOOL wasHidden = item.ring.hidden;
-    item.ring.hidden = NO;
-    [CATransaction commit];
-    CABasicAnimation *spinAnim = (CABasicAnimation *)[item.ringGradient animationForKey:@"spin"];
-    if (!spin && (!spinAnim || spinAnim.repeatCount != INFINITY)) {
-        if (wasHidden) {
-            gsStartRingSpin(item);
-        }
-        return;
-    }
-    spinAnim = (CABasicAnimation *)[item.ringGradient animationForKey:@"spin"];
-    BOOL spinning = spinAnim && spinAnim.repeatCount == INFINITY;
-    if (spinning == spin) {
-        return;
-    }
-    [item.ringGradient removeAnimationForKey:@"spin"];
-    CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    if (spin) {
-        anim.fromValue = @0;
-        anim.toValue = @(2.0 * M_PI);
-        anim.duration = 3.0;
-        anim.repeatCount = INFINITY;
-    } else {
-        double current = [[item.ringGradient.presentationLayer
-            valueForKeyPath:@"transform.rotation.z"] doubleValue];
-        double from = current < 0 ? current + 2.0 * M_PI : current;
-        anim.fromValue = @(from);
-        anim.toValue = @(2.0 * M_PI);
-        double duration = (2.0 * M_PI - from) * 3.0 / (2.0 * M_PI);
-        anim.duration = duration < 0.05 ? 0.05 : duration;
-    }
-    [item.ringGradient addAnimation:anim forKey:@"spin"];
-}
-
 void gsMatchOpacity(CGRect frame, UIView *parent, UIView *source) {
     UIView *view = gsSplitHostView;
     if (!parent || !view) {

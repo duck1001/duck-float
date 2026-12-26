@@ -167,25 +167,6 @@ UIColor *gsWashColor(BOOL dark) {
     return [UIColor colorWithWhite:dark ? 0 : 1 alpha:dark ? 0.32 : 0.5];
 }
 
-void gsStartRingSpin(id owner) {
-    if (![owner ringGradient]) {
-        return;
-    }
-    if ([owner ring].hidden) {
-        return;
-    }
-    if ([[owner ringGradient] animationForKey:@"spin"]) {
-        return;
-    }
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @0;
-    spin.toValue = @(M_PI * 2);
-    spin.duration = 3;
-    spin.repeatCount = 2.0f;
-    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [[owner ringGradient] addAnimation:spin forKey:@"spin"];
-}
-
 void gsMatchOpacityBlock(UIView *view, UIView *parent, UIView *source, CGRect frame) {
     if (view.superview == parent) {
         if (parent.subviews.lastObject != view) {
@@ -1396,9 +1377,6 @@ void gsSetPanelExpanded(BOOL expanded) {
             gsLayoutSidebar(YES);
             panel.scroll.contentOffset = CGPointZero;
             gsHaptic(NO);
-            for (_Ga28eeb66 *cell in panel.cells) {
-                gsStartRingSpin(cell);
-            }
         } else {
             gsHaptic(NO);
         }

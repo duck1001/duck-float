@@ -955,6 +955,10 @@ double gsDisplayCornerRadius(void) {
     return gsCornerRadius;
 }
 
+CGFloat gsFloatCornerRadius(CGFloat scale) {
+    return MAX(8.0, round(scale * gsDisplayCornerRadius() * 10.0) / 10.0);
+}
+
 UIBezierPath *gsRoundedRectPath(CGRect rect, double topLeft, double topRight,
                                 double bottomRight, double bottomLeft) {
     double limit = MIN(rect.size.width, rect.size.height) * 0.5;
@@ -1174,8 +1178,6 @@ void gsLayoutSplitItem(_G573996df *item) {
             [UIScreen mainScreen].traitCollection.userInterfaceStyle;
         gsUpdateWashLayer(item.splitCover, item.splitCover.bounds, style == UIUserInterfaceStyleDark);
     }
-    BOOL effect = gsIsSplitBundle(item);
-    gsUpdateRing(item, rect.size, effect, effect);
     [item.content layoutIfNeeded];
     if (item.splitRole == 1 && (gsSplitGestureArmed & 1) == 0) {
         UIEdgeInsets insets = UIEdgeInsetsZero;

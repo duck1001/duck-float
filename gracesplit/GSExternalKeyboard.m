@@ -130,9 +130,9 @@ static NSInteger GSExternalMode(_G573996df *item) {
 }
 
 static NSInteger GSExternalDeviceOrientation(_G573996df *item) {
-    // gsOrientation belongs to the last split pair and can be stale for a free window.
-    NSInteger value = item.hostSeen;
-    if (value < 1 || value > 4) value = gsCurrentGeometry().orientation;
+    // hostSeen is cached on the item and can lag a rotation, especially while shelved.
+    NSInteger value = gsWindowGeom(item.window).orientation;
+    if (value < 1 || value > 4) value = item.hostSeen;
     if (value < 1 || value > 4) value = item.window.windowScene.interfaceOrientation;
     return value >= 1 && value <= 4 ? value : UIInterfaceOrientationPortrait;
 }
@@ -328,7 +328,9 @@ static CGPoint GSExternalPointInWindow(GSExternalKeyboardSession *session, CGPoi
 static CGRect GSExternalConfigureStage(GSExternalKeyboardSession *session) {
     CGRect fixedBounds = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
     BOOL landscape = session.deviceOrientation == 3 || session.deviceOrientation == 4;
-    CGSize size = landscape ? CGSizeMake(fixedBounds.size.height, fixedBounds.size.width) : fixedBounds.size;
+    CGFloat shortSide = MIN(fixedBounds.size.width, fixedBounds.size.height);
+    CGFloat longSide = MAX(fixedBounds.size.width, fixedBounds.size.height);
+    CGSize size = landscape ? CGSizeMake(longSide, shortSide) : CGSizeMake(shortSide, longSide);
     CGPoint origin = GSExternalPointInWindow(session, CGPointZero);
     CGPoint xAxis = GSExternalPointInWindow(session, CGPointMake(1, 0));
     CGPoint yAxis = GSExternalPointInWindow(session, CGPointMake(0, 1));
