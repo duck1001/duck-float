@@ -1,4 +1,5 @@
 #import "GraceSplit.h"
+#import "GSScheduler.h"
 #import "GSExternalKeyboard.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -76,6 +77,7 @@ __attribute__((constructor)) static void gsSpringBoardConstructor(void) {
     static int duckLockToken;
     notify_register_dispatch("com.apple.springboard.lockstate", &duckLockToken, dispatch_get_main_queue(), ^(__unused int token) {
         if (GSDeviceIsLocked()) GSInvalidateFloatRequests();
+        if (gsDuckSchedule) GSScheduleReload();
     });
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, (CFNotificationCallback)gsSchedulePreferencesReload,
                                     CFSTR("com.duck.splitview.settingschanged"), NULL, 4);
@@ -721,7 +723,13 @@ static BOOL gsPointInView(CGPoint point, UIView *view);
     for (UITouch *touch in touches) {
         point = [self.view convertPoint:[touch locationInView:self.view]
                     toCoordinateSpace:[UIScreen mainScreen].fixedCoordinateSpace];
-        if (gsPanel.expanded && !gsPanel.closing && !gsPanel.window.isHidden) {
+        if (gsDuckSchedule && gsPanel.expanded && !gsPanel.window.hidden) {
+            CGPoint local = [gsPanel.window convertPoint:point fromCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
+            if ([gsPanel.window hitTest:local withEvent:event]) {
+                self.state = UIGestureRecognizerStateFailed;
+                return; // A preview tap must not focus an app underneath it.
+            }
+        } else if (gsPanel.expanded && !gsPanel.closing && !gsPanel.window.isHidden) {
             BOOL cellHit = NO;
             for (UIView *cell in gsPanel.cells) {
                 if (gsPointInView(point, cell)) {
@@ -932,6 +940,7 @@ void gsRaiseItem(_G573996df *item) {
         return;
     }
     item.raisedAt = ++gsRaiseSeq;
+    if (gsDuckSchedule) GSScheduleRaised(item);
     gsUpdateWindowLevels();
     for (_G573996df *each in gsItemsByBundle.allValues) GSApplyFloatShadow(each);
 }
@@ -1351,7 +1360,16 @@ finish:
 
 @implementation _G554d6b94 (GraceSplit01)
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (gsDuckSchedule && [gesture isKindOfClass:UITapGestureRecognizer.class]) {
+        for (UIView *view = touch.view; view && view != gesture.view; view = view.superview)
+            if ([view isKindOfClass:UIControl.class]) return NO;
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gsDuckSchedule && [gestureRecognizer isKindOfClass:UIPanGestureRecognizer.class]) return NO;
     if (![gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
         return YES;
     }

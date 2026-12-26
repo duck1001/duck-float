@@ -97,7 +97,6 @@ static NSString *GSArcFrontmostBundle(void) {
 @property NSInteger side;
 @property NSInteger appLayers;
 @property NSInteger toolLayers;
-@property NSInteger openMode;
 @property CGFloat triggerSize;
 @property CGFloat edgeMargin;
 @property CGFloat sensitivity;
@@ -117,7 +116,6 @@ static NSString *GSArcFrontmostBundle(void) {
     c.sensitivity = GSArcNumber(@"arcSensitivity", 1, .5, 2);
     c.appLayers = (NSInteger)GSArcNumber(@"arcAppLayers", 2, 0, 4);
     c.toolLayers = (NSInteger)GSArcNumber(@"arcToolLayers", 1, 0, 3);
-    c.openMode = (NSInteger)GSArcNumber(@"arcOpenMode", 0, 0, 1);
     c.hideDuringCapture = GSArcNumber(@"arcHideDuringCapture", 1, 0, 1) != 0;
     c.useSystemGesture = GSArcNumber(@"arcUseSystemGesture", 1, 0, 1) != 0;
     c.apps = GSArcStrings(GSArcRead(@"arcApplications", @[]));
@@ -644,7 +642,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
     if (!self.configuration.apps.count)
         return @"尚未选择 App。请到 设置 → Duck 浮窗 → Arc 圆盘 → 选择应用；不会自动打开其他 App。";
     if (!self.configuration.appLayers) return @"App 层已设为无；仅显示启用的工具层。回到圆心或滑出圆盘后松手取消。";
-    NSString *mode = (!gsPrefFloatOnly && self.configuration.openMode == 1) ? @"全屏打开" : @"自由浮窗";
+    NSString *mode = @"自由浮窗";
     if (self.pageCount > 1) return [NSString stringWithFormat:@"%@ · 第 %ld/%ld 页；在翻页箭头停留 0.7 秒，移到 App 后松手。", mode, (long)self.page + 1, (long)self.pageCount];
     return [NSString stringWithFormat:@"%@ · 按方向和距离选中，松手打开；回到圆心或移出圆盘松手取消。", mode];
 }
@@ -731,7 +729,7 @@ static CGPoint GSArcPolar(GSArcGeometry g, double radius, double angle) {
             if (!permitted || !item) return;
             NSString *kind = item[@"kind"], *value = item[@"value"];
             if ([kind isEqualToString:@"page"]) { [self showToast:@"在翻页箭头停留 0.7 秒翻页，再移向应用后松手；松开箭头不会打开应用。"]; return; }
-            NSString *action = [kind isEqualToString:@"app"] ? ((!gsPrefFloatOnly && self.configuration.openMode == 1) ? @"fullscreen" : @"present") : value;
+            NSString *action = [kind isEqualToString:@"app"] ? @"present" : value;
             NSString *bundle = [kind isEqualToString:@"app"] ? value : nil;
             __weak typeof(self) weakSelf = self;
             dispatch_async(dispatch_get_main_queue(), ^{

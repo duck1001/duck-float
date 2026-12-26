@@ -2,7 +2,6 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dispatch/dispatch.h>
-#import <notify.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -218,16 +217,11 @@ void gsLoadPreferences(void) {
     BOOL bannerPair = gsPrefBool(@"bannerPair", NO);
     BOOL bannerOnTop = gsPrefBool(@"bannerOnTop", YES);
     BOOL breakOnClose = gsPrefBool(@"breakOnClose", YES);
-    BOOL compactKeyboard = gsPrefBool(@"compactKeyboard", YES);
-    double kbDockHeight = gsPrefDouble(@"kbDockHeight", 0.15, 0, 1);
-    BOOL kbToolbar = gsPrefBool(@"kbToolbar", YES);
-    BOOL kbWxGlobe = gsPrefBool(@"kbWxGlobe", YES);
-    BOOL kbSpaceMic = gsPrefBool(@"kbSpaceMic", YES);
     BOOL landscapeIsland = gsPrefBool(@"landscapeIsland", NO);
     BOOL dimInactive = gsPrefBool(@"dimInactive", YES);
     BOOL throwClose = gsPrefBool(@"throwClose", YES);
     BOOL log = gsPrefBool(@"log", YES);
-    gsPrefFloatScale = gsPrefDouble(@"floatScale", 0.4, 0.25, 0.7);
+    gsPrefFloatScale = 0.55;
     gsPrefEnabled = enabled;
     gsPrefCardPull = cardPull;
     gsPrefCardMenu = cardMenu;
@@ -236,12 +230,7 @@ void gsLoadPreferences(void) {
     gsPrefBannerPair = bannerPair;
     gsPrefBannerOnTop = bannerOnTop;
     gsPrefBreakOnClose = breakOnClose;
-    gsPrefCompactKeyboard = compactKeyboard;
     memcpy(gsPrefReserved, preserved, sizeof(preserved));
-    gsPrefKbDockHeight = kbDockHeight;
-    gsPrefKbToolbar = kbToolbar;
-    gsPrefKbWxGlobe = kbWxGlobe;
-    gsPrefKbSpaceMic = kbSpaceMic;
     gsPrefLandscapeIsland = landscapeIsland;
     gsPrefDimInactive = dimInactive;
     gsPrefThrowClose = throwClose;
@@ -264,9 +253,6 @@ void gsPreferencesChanged(void) {
             gsCloseItemForBundle(key);
         }
     }
-    if ((gsPrefCompactKeyboard & 1) == 0) {
-        gsPublishCompactKeyboardState(NO);
-    }
     if (gsLandscapeIslandApplied != gsPrefLandscapeIsland) {
         for (NSInteger role = 1; role < 3; role++) {
             _G573996df *item = gsSplitItem(role);
@@ -284,28 +270,6 @@ void gsSchedulePreferencesReload(void) {
         GSFeaturePreferencesChanged();
         gsUpdateCardMenus(gsSwitcherController, YES);
     });
-}
-
-void gsPublishCompactKeyboardState(BOOL active) {
-    BOOL allowed = gsPrefCompactKeyboard == YES && active;
-    if (gsCompactKeyboardToken < 0) {
-        notify_register_check("com.duck.splitview.compactkeyboard", &gsCompactKeyboardToken);
-    }
-    uint64_t value = 0;
-    if (allowed) {
-        value = (gsPrefKbWxGlobe == NO ? 0 : 4) | (gsPrefKbSpaceMic == NO ? 0 : 0x10) |
-                (gsPrefKbToolbar == NO ? 9 : 0xb) |
-                ((uint64_t)(long)(gsPrefKbDockHeight * 100.0) << 8);
-    }
-    uint32_t checksum = (((uint32_t)value & 0xffff) ^ 0x5a3c) * 0x9e37;
-    uint32_t marker = 0x4753;
-    value |= (uint64_t)(((checksum ^ (checksum >> 16)) & 0xfffffffe) ^ marker) << 16;
-    value &= 0xffffffff;
-    if (!allowed) value = 0;
-    if (gsCompactKeyboardToken < 0 || gsCompactKeyboardState == value) return;
-    gsCompactKeyboardState = value;
-    notify_set_state(gsCompactKeyboardToken, value);
-    notify_post("com.duck.splitview.compactkeyboard");
 }
 
 NSString *gsPairKey(NSString *top, NSString *bottom) {
@@ -430,17 +394,6 @@ void gsSetSplitWindowsVisible(BOOL visible) {
 }
 
 void gsClearSplitState(void) {
-    // Restore only the exact host we changed, before losing role-to-scene identity.
-    for (_G573996df *item in gsItemsByBundle.allValues) {
-        UIView *host = item.duckSplitKeyboardHost;
-        if (host && item.sceneView && [host isDescendantOfView:item.sceneView]) {
-            host.transform = item.duckSplitKeyboardTransform;
-            host.alpha = item.duckSplitKeyboardAlpha;
-            host.layer.mask = item.duckSplitKeyboardMask;
-        }
-        item.duckSplitKeyboardHost = nil;
-        item.duckSplitKeyboardMask = nil;
-    }
     gsSplitGestureArmed = NO;
     gsSplitBottomBundleId = nil;
     gsSplitTopBundleId = nil;
@@ -451,12 +404,6 @@ void gsClearSplitState(void) {
     gsSplitAwaySince[0] = 0;
     gsSplitAwaySince[1] = 0;
     gsSplitAwaySince[2] = 0;
-    gsPublishCompactKeyboardState(NO);
-    gsPublishKeyboardOrientation();
-    gsPublishKeyboardRadius(NO);
-    gsHideKbModeList();
-    gsKeyboardWindow.hidden = YES;
-    gsKeyboardWindow.alpha = 0;
     if (gsBar != nil) {
         gsBar.back.hidden = YES;
         gsBar.window.hidden = YES;

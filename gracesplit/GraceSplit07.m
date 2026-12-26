@@ -4,7 +4,6 @@
 #import <dispatch/dispatch.h>
 #import <notify.h>
 #import <dlfcn.h>
-int proc_name(int, void *, uint32_t);
 #import <math.h>
 #import <string.h>
 #import <stdint.h>
@@ -1130,49 +1129,6 @@ NSData *gsJPEGData(UIImage *image) {
     return UIImageJPEGRepresentation(rendered, 0.7);
 }
 
-void gsPublishKeyboardOrientation(void) {
-    if (gsKbDebugToken < 0) {
-        notify_register_check("com.duck.splitview.kbdbg", &gsKbDebugToken);
-    }
-    uint64_t state = 0;
-    if (gsKbDebugToken >= 0 && notify_get_state(gsKbDebugToken, &state) == 0 && state != gsKbDebugState) {
-        gsKbDebugState = state;
-        char name[64] = {0};
-        proc_name((int)(state >> 32), name, sizeof(name));
-    }
-    long value = 0;
-    if (gsSplitTopBundleId && !gsSplitGestureArmed && gsPrefCompactKeyboard &&
-        (NSUInteger)(gsOrientation - 3) > 1 && gsFocusedSplitRole >= 1) {
-        int pid = [[gsSplitItem(gsFocusedSplitRole).app processState] pid];
-        if (pid > 0) {
-            value = (long)(uint32_t)pid * 0x100 + 1;
-        }
-    }
-    if (gsKbOrientToken < 0) {
-        notify_register_check("com.duck.splitview.kborient", &gsKbOrientToken);
-    }
-    if (gsKbOrientToken >= 0 && value != gsKbOrientState) {
-        gsKbOrientState = value;
-        notify_set_state(gsKbOrientToken, value);
-        notify_post("com.duck.splitview.kborient");
-    }
-}
-
-void gsPublishKeyboardRadius(double radius) {
-    long last = gsKbRadiusState;
-    if (gsKbRadiusToken < 0) {
-        notify_register_check("com.duck.splitview.kbradius", &gsKbRadiusToken);
-    }
-    double value = MAX(radius, 0);
-    long state = (long)round(value * 100);
-    if (gsKbRadiusToken < 0 || state == last) {
-        return;
-    }
-    gsKbRadiusState = state;
-    notify_set_state(gsKbRadiusToken, gsKbRadiusState);
-    notify_post("com.duck.splitview.kbradius");
-}
-
 void gsScheduleHomePress(void) {
     dispatch_async(dispatch_get_global_queue(25, 0), ^{
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1403,6 +1359,7 @@ CGSize gsScaledScreenSize(double scale, _G573996df *item) {
 }
 
 void gsSetPanelExpanded(BOOL expanded) {
+    if (gsDuckSchedule) return; // The live rail owns visibility, not the legacy flap.
     _G554d6b94 *panel = gsPanel;
     if (!panel.window || panel.window.hidden) {
         return;
@@ -1461,7 +1418,7 @@ NSArray *gsMinimizedItems(void) {
         }
     }
     [items sortUsingComparator:^NSComparisonResult(_G573996df *first, _G573996df *second) {
-        return gsCompareRaisedBlock(first, second);
+        return gsDuckSchedule ? gsShelvedAtComparator(first, second) : gsCompareRaisedBlock(first, second);
     }];
     return items;
 }

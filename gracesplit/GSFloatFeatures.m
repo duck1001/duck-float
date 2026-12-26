@@ -5,6 +5,9 @@
 #import <objc/runtime.h>
 
 BOOL gsPrefFloatOnly = YES;
+BOOL gsDuckClassic = NO, gsDuckSchedule = YES, gsDuckRight = NO;
+BOOL gsDuckTapClose = YES, gsDuckCorner = YES, gsDuckBottom = YES, gsDuckKeep = YES, gsDuckCenter = YES;
+NSInteger gsDuckCount = 4;
 static NSString *const GSDomain = @"com.duck.splitview";
 static NSDictionary *GSFeaturePrefs;
 static NSMutableDictionary *GSLayoutStore;
@@ -38,7 +41,17 @@ void GSReloadFeaturePreferences(void) {
     CFPreferencesAppSynchronize(domain);
     CFDictionaryRef values = CFPreferencesCopyMultiple(NULL, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
     GSFeaturePrefs = CFBridgingRelease(values) ?: @{};
-    gsPrefFloatOnly = [GSPref(@"floatOnly", @YES) boolValue];
+    gsPrefFloatOnly = YES;
+    gsDuckClassic = GSNumber(@"duckClassic", 0, 0, 1) != 0;
+    BOOL gestures = !gsDuckClassic && gsPrefEnabled;
+    gsDuckSchedule = gestures && GSNumber(@"duckSchedule", 1, 0, 1) != 0;
+    gsDuckRight = GSNumber(@"duckRight", 0, 0, 1) != 0;
+    gsDuckCount = (NSInteger)GSNumber(@"duckCount", 4, 2, 8);
+    gsDuckTapClose = gestures && GSNumber(@"duckTapClose", 1, 0, 1) != 0;
+    gsDuckCorner = gestures && GSNumber(@"duckCorner", 1, 0, 1) != 0;
+    gsDuckBottom = gestures && GSNumber(@"duckBottom", 1, 0, 1) != 0;
+    gsDuckKeep = GSNumber(@"duckKeep", 1, 0, 1) != 0;
+    gsDuckCenter = GSNumber(@"duckCenter", 1, 0, 1) != 0;
     id store = GSFeaturePrefs[@"floatLayouts"];
     GSLayoutStore = [store isKindOfClass:NSDictionary.class] ? [store mutableCopy] : [NSMutableDictionary dictionary];
 }
@@ -98,27 +111,29 @@ static NSString *GSLayoutKey(_G573996df *item) {
     return (orientation == 3 || orientation == 4) ? @"landscape" : @"portrait";
 }
 void GSRestoreFloatLayout(_G573996df *item) {
-    if (!item.bundleId.length || item.splitRole || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
+    if (!item.bundleId.length || item.splitRole) return;
+    if (gsDuckCenter) { item.spot = CGPointMake(.5, .5); return; }
+    if (![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
     NSString *key = GSLayoutKey(item);
     if ([objc_getAssociatedObject(item, &GSLayoutAppliedKey) isEqual:key]) return;
     NSDictionary *app = GSLayoutStore[item.bundleId];
     id layout = [app isKindOfClass:NSDictionary.class] ? app[key] : nil;
     if ([layout isKindOfClass:NSDictionary.class] &&
-        [layout[@"x"] isKindOfClass:NSNumber.class] && [layout[@"y"] isKindOfClass:NSNumber.class] &&
-        [layout[@"scale"] isKindOfClass:NSNumber.class]) {
+        [layout[@"x"] isKindOfClass:NSNumber.class] && [layout[@"y"] isKindOfClass:NSNumber.class]) {
         item.spot = CGPointMake(GSFiniteClamp([layout[@"x"] doubleValue], .5, 0, 1),
                                 GSFiniteClamp([layout[@"y"] doubleValue], .5, 0, 1));
-        item.wantScale = GSFiniteClamp([layout[@"scale"] doubleValue], gsPrefFloatScale, .25, .7);
     }
     objc_setAssociatedObject(item, &GSLayoutAppliedKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 void GSSaveFloatLayout(_G573996df *item) {
-    if (!item.bundleId.length || !item.window || item.splitRole || item.minimized || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
+    if (gsDuckCenter || !item.bundleId.length || !item.window || item.splitRole || item.minimized || ![GSPref(@"rememberFloatLayout", @YES) boolValue]) return;
     if (!GSLayoutStore) GSLayoutStore = [NSMutableDictionary dictionary];
     id previous = GSLayoutStore[item.bundleId];
     NSMutableDictionary *app = [previous isKindOfClass:NSDictionary.class] ? [previous mutableCopy] : [NSMutableDictionary dictionary];
-    app[GSLayoutKey(item)] = @{@"x": @(GSFiniteClamp(item.spot.x,.5,0,1)), @"y": @(GSFiniteClamp(item.spot.y,.5,0,1)),
-                              @"scale": @(GSFiniteClamp(item.wantScale,gsPrefFloatScale,.25,.7))};
+    NSDictionary *pos = @{@"x": @(GSFiniteClamp(item.spot.x,.5,0,1)), @"y": @(GSFiniteClamp(item.spot.y,.5,0,1))};
+    NSString *key = GSLayoutKey(item);
+    if ([app[key] isEqual:pos]) return;
+    app[key] = pos;
     GSLayoutStore[item.bundleId] = app;
     CFPreferencesSetAppValue(CFSTR("floatLayouts"), (__bridge CFDictionaryRef)GSLayoutStore, (__bridge CFStringRef)GSDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)GSDomain);
@@ -314,6 +329,7 @@ void GSFeaturePreferencesChanged(void) {
     }
     if (!gsPrefEnabled) GSInvalidateFloatRequests();
     for (_G573996df *item in [gsItemsByBundle.allValues copy]) {
+        GSDuckUpdateChrome(item);
         [item.controls viewWithTag:0x445350].hidden = gsPrefFloatOnly;
         for (UIGestureRecognizer *recognizer in [item.grabber.gestureRecognizers copy]) {
             if (![recognizer.name isEqualToString:@"Duck split drag"]) continue;
@@ -330,7 +346,8 @@ void GSFeaturePreferencesChanged(void) {
         }
         GSApplyFloatShadow(item);
     }
-    if (gsPanel.window) gsLayoutSidebar(YES);
+    GSScheduleReload();
+    if (!gsDuckSchedule && gsPanel.window) gsLayoutSidebar(YES);
     GSKeyboardPreferencesChanged();
     GSArcPreferencesChanged();
     GSNotificationPreferencesChanged();

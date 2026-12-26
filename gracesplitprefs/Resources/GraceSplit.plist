@@ -30,93 +30,67 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>使用说明</string>
+			<key>sfSymbol</key>
+			<string>book.closed</string>
+			<key>duckPage</key>
+			<string>GSDuckGuideController</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Duck 浮窗 0.0.1</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>floatOnly</string>
-			<key>label</key>
-			<string>仅自由浮窗</string>
-			<key>default</key>
-			<true/>
-			<key>subtitle</key>
-			<string>关闭上下分屏入口，保留拖动、收纳、圆盘与浮窗手势。</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>rememberFloatLayout</string>
-			<key>label</key>
-			<string>记忆窗口布局</string>
-			<key>default</key>
-			<true/>
-			<key>subtitle</key>
-			<string>按应用、横竖屏分别保存用户拖动后的大小与位置。</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
+			<string>功能设置</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>GSArcPrefsController</string>
 			<key>label</key>
 			<string>Arc 圆盘启动器</string>
 			<key>sfSymbol</key>
 			<string>circle.grid.3x3</string>
 			<key>subtitle</key>
 			<string>底角滑出，滑动选应用，松手打开。</string>
+			<key>duckPage</key>
+			<string>GSArcPrefsController</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>GSShadowPrefsController</string>
 			<key>label</key>
 			<string>浮窗阴影与范围</string>
 			<key>sfSymbol</key>
 			<string>square.on.square</string>
 			<key>subtitle</key>
 			<string>颜色、深浅、模糊、扩散、偏移及实时预览。</string>
+			<key>duckPage</key>
+			<string>GSShadowPrefsController</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>GSKeyboardPrefsController</string>
 			<key>label</key>
 			<string>App 内／外键盘</string>
 			<key>sfSymbol</key>
 			<string>keyboard</string>
 			<key>subtitle</key>
 			<string>全局模式、按应用覆盖与键盘避让。</string>
+			<key>duckPage</key>
+			<string>GSKeyboardPrefsController</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>GSNotificationPrefsController</string>
 			<key>label</key>
 			<string>通知横幅下拉</string>
 			<key>sfSymbol</key>
 			<string>bell.badge</string>
 			<key>subtitle</key>
 			<string>独立于通知点击的长距离下拉动作。</string>
+			<key>duckPage</key>
+			<string>GSNotificationPrefsController</string>
 		</dict>
 		<dict>
 			<key>label</key>
@@ -146,7 +120,7 @@
 		</dict>
 		<dict>
 			<key>subtitle</key>
-			<string>仅浮窗模式：悬停松手开浮窗；完整模式保留更高位置的配对动作。</string>
+			<string>上滑悬停后松手，将当前应用转为浮窗。</string>
 			<key>sfSymbol</key>
 			<string>rectangle.split.1x2</string>
 			<key>defaults</key>
@@ -166,27 +140,7 @@
 		</dict>
 		<dict>
 			<key>subtitle</key>
-			<string>仅完整模式可用；默认关闭，不改变普通通知点击。</string>
-			<key>sfSymbol</key>
-			<string>bell.badge</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>点击通知配对（完整模式）</string>
-			<key>key</key>
-			<string>bannerPair</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<false/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>多任务卡片上的「···」：开浮窗、收起；完整模式另有分屏。</string>
+			<string>在后台 App 卡片顶部显示三点菜单。</string>
 			<key>sfSymbol</key>
 			<string>ellipsis.rectangle</string>
 			<key>defaults</key>
@@ -206,7 +160,7 @@
 		</dict>
 		<dict>
 			<key>subtitle</key>
-			<string>桌面长按打开浮窗；仅浮窗模式不显示上下分屏。</string>
+			<string>长按桌面图标打开浮窗。</string>
 			<key>sfSymbol</key>
 			<string>hand.tap</string>
 			<key>defaults</key>
@@ -225,10 +179,142 @@
 			<true/>
 		</dict>
 		<dict>
-			<key>label</key>
-			<string>浮窗</string>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>窗口布局</string>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>新开浮窗以大号显示在屏幕中央，打开后仍可拖动。</string>
+			<key>sfSymbol</key>
+			<string>scope</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>默认居中</string>
+			<key>key</key>
+			<string>duckCenter</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>key</key>
+			<string>rememberFloatLayout</string>
+			<key>label</key>
+			<string>记忆窗口位置</string>
+			<key>default</key>
+			<true/>
+			<key>subtitle</key>
+			<string>关闭默认居中后，按应用分别记忆横屏和竖屏位置。</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>duckNeedsFree</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>主窗操作</string>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>打开使用传统菜单；关闭使用四角缩放、新手势与调度。后台卡片三点不受影响。</string>
+			<key>sfSymbol</key>
+			<string>ellipsis.circle</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>主窗顶部三点菜单</string>
+			<key>key</key>
+			<string>duckClassic</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>轻点主窗顶部或底部的中央区域关闭浮窗。</string>
+			<key>sfSymbol</key>
+			<string>hand.tap</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>轻点中间关闭</string>
+			<key>key</key>
+			<string>duckTapClose</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+			<key>duckGesture</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>轻点左上角或右上角收至侧边；拖动四角则整体缩放。</string>
+			<key>sfSymbol</key>
+			<string>arrow.up.left.and.down.right.magnifyingglass</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>轻点上角收纳</string>
+			<key>key</key>
+			<string>duckCorner</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+			<key>duckGesture</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>拖动顶部，让浮窗底边贴到屏幕底部后松手，横竖屏均可。</string>
+			<key>sfSymbol</key>
+			<string>arrow.down.to.line</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>拖到底边全屏</string>
+			<key>key</key>
+			<string>duckBottom</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+			<key>duckGesture</key>
+			<true/>
 		</dict>
 		<dict>
 			<key>subtitle</key>
@@ -251,22 +337,58 @@
 			<true/>
 		</dict>
 		<dict>
-			<key>validValues</key>
-			<array>
-				<real>0.3</real>
-				<real>0.4</real>
-				<real>0.5</real>
-			</array>
-			<key>validTitles</key>
-			<array>
-				<string>小</string>
-				<string>中</string>
-				<string>大</string>
-			</array>
 			<key>subtitle</key>
-			<string>新开浮窗占屏幕的比例。</string>
+			<string>开启只关闭浮窗；关闭此选项时会请求退出 App，未保存的内容可能丢失。</string>
 			<key>sfSymbol</key>
-			<string>rectangle.inset.filled</string>
+			<string>square.stack</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>关闭时保留后台</string>
+			<key>key</key>
+			<string>duckKeep</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>窗口调度</string>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>新开浮窗后，上一个缩到侧边。轻点侧边预览切换主窗。</string>
+			<key>sfSymbol</key>
+			<string>rectangle.3.group</string>
+			<key>defaults</key>
+			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>cellClass</key>
+			<string>GSSwitchCell</string>
+			<key>label</key>
+			<string>窗口调度</string>
+			<key>key</key>
+			<string>duckSchedule</string>
+			<key>PostNotification</key>
+			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<true/>
+			<key>duckGesture</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>横竖屏使用同一侧。</string>
+			<key>sfSymbol</key>
+			<string>sidebar.left</string>
 			<key>defaults</key>
 			<string>com.duck.splitview</string>
 			<key>cell</key>
@@ -274,215 +396,65 @@
 			<key>cellClass</key>
 			<string>GSSegmentCell</string>
 			<key>label</key>
-			<string>浮窗大小</string>
+			<string>侧边位置</string>
 			<key>key</key>
-			<string>floatScale</string>
+			<string>duckRight</string>
 			<key>PostNotification</key>
 			<string>com.duck.splitview.settingschanged</string>
 			<key>default</key>
-			<real>0.4</real>
-		</dict>
-		<dict>
-			<key>label</key>
-			<string>上下分屏（完整模式）</string>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>通知的 App 放在上半，当前 App 放下半。</string>
-			<key>sfSymbol</key>
-			<string>rectangle.tophalf.inset.filled</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
+			<integer>0</integer>
+			<key>duckGesture</key>
+			<true/>
 			<key>gsParent</key>
-			<string>bannerPair</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>bannerOnTop</string>
-			<key>label</key>
-			<string>通知在上</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>点「全屏」或「关闭」时解除组合。</string>
-			<key>sfSymbol</key>
-			<string>rectangle.badge.xmark</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>自动解组</string>
-			<key>key</key>
-			<string>breakOnClose</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>横屏分屏时给灵动岛留出空位。</string>
-			<key>sfSymbol</key>
-			<string>iphone.landscape</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>gsIslandOnly</key>
-			<true/>
-			<key>key</key>
-			<string>landscapeIsland</string>
-			<key>label</key>
-			<string>横屏留边</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<false/>
-		</dict>
-		<dict>
-			<key>label</key>
-			<string>上下分屏键盘（完整模式）</string>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>分屏时键盘浮起变矮，可拖动缩放。</string>
-			<key>sfSymbol</key>
-			<string>keyboard</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>紧凑键盘</string>
-			<key>key</key>
-			<string>compactKeyboard</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>没打字时，候选栏两头放切换、语音、收起键。</string>
-			<key>sfSymbol</key>
-			<string>wrench.and.screwdriver</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>gsParent</key>
-			<string>compactKeyboard</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>kbToolbar</string>
-			<key>label</key>
-			<string>工具栏</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>空格缩短一点，旁边放地球和听写键。</string>
-			<key>sfSymbol</key>
-			<string>mic</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>gsParent</key>
-			<string>compactKeyboard</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>kbSpaceMic</string>
-			<key>label</key>
-			<string>话筒键</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>微信输入法里加地球键切换输入法。</string>
-			<key>sfSymbol</key>
-			<string>globe</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>gsParent</key>
-			<string>compactKeyboard</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>key</key>
-			<string>kbWxGlobe</string>
-			<key>label</key>
-			<string>微信地球</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>subtitle</key>
-			<string>键盘最下面那条系统留白的高度。</string>
-			<key>gsParent</key>
-			<string>compactKeyboard</string>
-			<key>cellClass</key>
-			<string>GSLinkListCell</string>
-			<key>validTitles</key>
-			<array>
-				<string>隐藏</string>
-				<string>很矮</string>
-				<string>矮</string>
-				<string>中</string>
-				<string>原样</string>
-			</array>
-			<key>label</key>
-			<string>底栏高度</string>
-			<key>default</key>
-			<real>0.15</real>
+			<string>duckSchedule</string>
 			<key>validValues</key>
 			<array>
-				<real>0.0</real>
-				<real>0.15</real>
-				<real>0.3</real>
-				<real>0.5</real>
-				<real>1.0</real>
+				<integer>0</integer>
+				<integer>1</integer>
 			</array>
+			<key>validTitles</key>
+			<array>
+				<string>左侧</string>
+				<string>右侧</string>
+			</array>
+		</dict>
+		<dict>
+			<key>subtitle</key>
+			<string>更多小窗可滚动查看。</string>
+			<key>sfSymbol</key>
+			<string>list.number</string>
 			<key>defaults</key>
 			<string>com.duck.splitview</string>
+			<key>cell</key>
+			<string>PSStaticTextCell</string>
+			<key>cellClass</key>
+			<string>GSSegmentCell</string>
+			<key>label</key>
+			<string>预览数量</string>
 			<key>key</key>
-			<string>kbDockHeight</string>
-			<key>sfSymbol</key>
-			<string>rectangle.bottomthird.inset.filled</string>
+			<string>duckCount</string>
 			<key>PostNotification</key>
 			<string>com.duck.splitview.settingschanged</string>
+			<key>default</key>
+			<integer>4</integer>
+			<key>duckGesture</key>
+			<true/>
+			<key>gsParent</key>
+			<string>duckSchedule</string>
+			<key>validValues</key>
+			<array>
+				<integer>2</integer>
+				<integer>4</integer>
+				<integer>6</integer>
+				<integer>8</integer>
+			</array>
+			<key>validTitles</key>
+			<array>
+				<string>2</string>
+				<string>4</string>
+				<string>6</string>
+				<string>8</string>
+			</array>
 		</dict>
 		<dict>
 			<key>label</key>
@@ -505,26 +477,6 @@
 			<string>调暗后台</string>
 			<key>key</key>
 			<string>dimInactive</string>
-			<key>PostNotification</key>
-			<string>com.duck.splitview.settingschanged</string>
-			<key>default</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>subtitle</key>
-			<string>出问题时把日志发给开发者。</string>
-			<key>sfSymbol</key>
-			<string>doc.text</string>
-			<key>defaults</key>
-			<string>com.duck.splitview</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>cellClass</key>
-			<string>GSSwitchCell</string>
-			<key>label</key>
-			<string>分屏日志</string>
-			<key>key</key>
-			<string>log</string>
 			<key>PostNotification</key>
 			<string>com.duck.splitview.settingschanged</string>
 			<key>default</key>

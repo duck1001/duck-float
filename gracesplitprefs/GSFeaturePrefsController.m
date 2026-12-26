@@ -401,7 +401,7 @@ GSFP_LIFECYCLE
 - (void)viewDidLoad {
     [super viewDidLoad]; GSFPModel *m=GSFPInstall(self,@"通知横幅下拉");
     [m.sections addObject:GSFPSectionMake(@"触发动作",@"从未展开横幅的底部中央区域开始明确长拉，达到距离后抬手。普通区域点击、长按及操作按钮继续使用系统行为。保留区内短拉交回原生时，其展开或快捷回复动画可能延迟，需实机核对。",@[
-        GSFPC(@"长拉动作",@"notificationPullAction",@[@"系统默认",@"自由浮窗（默认）",@"上下分屏"]), GSFPS(@"触发距离（点）",@"notificationPullDistance",36,180,1)])];
-    [m.sections addObject:GSFPSectionMake(@"模式与保真边界",@"纯浮窗模式开启时，“上下分屏”自动回退自由浮窗。锁屏、目标不可用、通知中心列表或已展开预览等情况保留系统处理。只有通知默认动作提供可用 URL 时才尽力定向导航；否则仅打开或恢复 App，不保证进入原会话，不执行原通知响应链、不自动标读，也不自动清除原通知。",@[])];
+        GSFPC(@"长拉动作",@"notificationPullAction",@[@"系统默认",@"自由浮窗（默认）"]), GSFPS(@"触发距离（点）",@"notificationPullDistance",36,180,1)])];
+    [m.sections addObject:GSFPSectionMake(@"通知打开方式",@"锁屏、目标不可用、通知中心列表或已展开预览等情况保留系统处理。只有通知默认动作提供可用 URL 时才尽力定向导航；否则仅打开或恢复 App，不保证进入原会话，不执行原通知响应链、不自动标读，也不自动清除原通知。",@[])];
 }
 @end

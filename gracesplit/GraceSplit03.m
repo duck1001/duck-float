@@ -1,7 +1,8 @@
 #import "GraceSplit.h"
+#import "GSScheduler.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <notify.h>
+#import "GSExternalKeyboard.h"
 
 
 @interface NSObject (GSPrivate)
@@ -28,13 +29,6 @@
 - (UIEdgeInsets)peripheryInsets;
 - (void)fire:(id)sender;
 @end
-
-
-
-
-
-
-static void gsShowKbModeList(NSInteger selected);
 
 void gsReapDeadItems(void) {
     for (_G573996df *item in [gsItemsByBundle allValues]) {
@@ -214,154 +208,6 @@ if (!gsSplitHostActive && !anyAway && !flagA) {
         } else {
             gsSplitAwayAt = 0;
         }
-        {
-            Class keyboardClass = NSClassFromString(gsRemoteKeyboardsClassName());
-            id keyboards = nil;
-            if ([keyboardClass respondsToSelector:@selector(sharedRemoteKeyboards)]) {
-                keyboards = [keyboardClass performSelector:@selector(sharedRemoteKeyboards)];
-            }
-            NSString *focused = nil;
-            @try {
-                focused = [[keyboards valueForKey:@"focusedSceneIdentityStringOrIdentifier"] description];
-            } @catch (NSException *exception) {
-                focused = nil;
-            }
-            for (NSInteger role = 1; role < 3; role++) {
-                _G573996df *item = gsSplitItem(role);
-                NSString *identifier = [item.scene identifier];
-                if (focused.length && identifier.length && [focused containsString:identifier] &&
-                    gsFocusedSplitRole != role) {
-                    if (gsFocusedSplitRole >= 1 && gsFocusedSplitRole == gsKeyboardClaimRole &&
-                        role != gsKeyboardClaimRole) {
-                        UIView *claimHost = gsFindSceneHost(gsSplitItem(gsKeyboardClaimRole).sceneView);
-                        BOOL claimLive = claimHost && claimHost.window && !claimHost.hidden &&
-                                         claimHost.bounds.size.width > 1.0 &&
-                                         claimHost.bounds.size.height > 1.0;
-                        BOOL kbVisible = gsKeyboardHeight(NULL);
-                        if (claimLive && kbVisible) {
-                            gsKeyboardClaimAt = now;
-                        }
-                        if (now - gsKeyboardClaimAt < 2.0 && (claimLive || kbVisible)) {
-                            continue;
-                        }
-                    }
-                    gsKeyboardLayoutDirty = YES;
-                    gsFocusedSplitRole = role;
-                    gsUpdateWindowLevels();
-                    for (NSInteger other = 1; other < 3; other++) {
-                        _G573996df *otherItem = gsSplitItem(other);
-                        if (otherItem.splitMenu) {
-                            gsLayoutSplitMenu(otherItem, otherItem.splitMenu.bounds.size.width, otherItem.splitMenu.bounds.size.height);
-                        }
-                    }
-                }
-            }
-        }
-        gsPublishKeyboardOrientation();
-        if (gsSplitGestureArmed) {
-            gsPublishKeyboardRadius(0);
-        }
-        gsPublishCompactKeyboardState(YES);
-        double kbHeight = 0;
-        BOOL kbShown = NO;
-        if (!gsSplitGestureArmed) {
-            UIView *focusedHost = gsFocusedSplitRole >= 1
-                ? gsFindSceneHost(gsSplitItem(gsFocusedSplitRole).sceneView) : nil;
-            BOOL focusedLive = focusedHost && focusedHost.window && !focusedHost.hidden &&
-                               focusedHost.bounds.size.width > 1.0 &&
-                               focusedHost.bounds.size.height > 1.0;
-            if (!focusedLive) {
-                for (NSInteger role = 1; role < 3; role++) {
-                    if (role == gsFocusedSplitRole) {
-                        continue;
-                    }
-                    _G573996df *item = gsSplitItem(role);
-                    UIView *host = item.sceneView ? gsFindSceneHost(item.sceneView) : nil;
-                    if (host && host.window && !host.hidden &&
-                        host.bounds.size.width > 1.0 && host.bounds.size.height > 1.0 &&
-                        gsKeyboardHeight(NULL)) {
-                        gsFocusedSplitRole = role;
-                        gsKeyboardClaimRole = role;
-                        gsKeyboardClaimAt = now;
-                        gsKeyboardLayoutDirty = YES;
-                        gsUpdateWindowLevels();
-                        break;
-                    }
-                }
-            }
-        }
-        if (!gsSplitGestureArmed && gsFocusedSplitRole >= 1 && gsKeyboardHeight(&kbHeight)) {
-            _G573996df *item = gsSplitItem(gsFocusedSplitRole);
-            UIView *host = gsFindSceneHost(item.sceneView);
-            BOOL present = host != nil;
-            if (gsSplitEnabled != present) {
-                gsSplitEnabled = present;
-                gsKeyboardLayoutDirty = present;
-                if (present) {
-                    gsEnsureKeyboardWindow();
-                    kbShown = YES;
-                } else {
-                    gsHideKbModeList();
-                    gsKeyboardWindow.hidden = YES;
-                    kbShown = NO;
-                }
-                gsKeyboardWindow.alpha = 0;
-                gsUpdateWindowLevels();
-            } else {
-                kbShown = present;
-            }
-        } else if (gsSplitEnabled) {
-            gsSplitEnabled = NO;
-            gsKeyboardLayoutDirty = NO;
-            gsHideKbModeList();
-            gsKeyboardWindow.hidden = YES;
-            gsKeyboardWindow.alpha = 0;
-            gsUpdateWindowLevels();
-        }
-        uint64_t pidState = 0;
-        if (gsSplitTopBundleId && !gsSplitGestureArmed) {
-            int pid1 = (int)[[gsSplitItem(1).app processState] pid];
-            int pid2 = (int)[[gsSplitItem(2).app processState] pid];
-            pidState = ((uint64_t)(uint32_t)MAX(pid1, 0) << 32) | (uint32_t)MAX(pid2, 0);
-        }
-        if (gsKbNoAvoidToken < 0) {
-            notify_register_check("com.duck.splitview.kbnoavoid", &gsKbNoAvoidToken);
-        }
-        if (gsKbNoAvoidToken >= 0 && pidState != gsKbNoAvoidState) {
-            gsKbNoAvoidState = pidState;
-            notify_set_state(gsKbNoAvoidToken, pidState);
-            notify_post("com.duck.splitview.kbnoavoid");
-        }
-        double lift = 0;
-        if (kbShown && gsFocusedSplitRole == 2 && (NSUInteger)(gsOrientation - 3) > 1) {
-            NSInteger index = gsSplitSlotIndex(2);
-            CGRect rect = gsSplitSavedFrames[index];
-            UIView *host = gsFindSceneHost(gsSplitItem(2).sceneView);
-            if (host) {
-                CGAffineTransform transform = gsNormalizedTransform(host);
-                CGRect frame = gsKeyboardHostFrame(kbHeight, host, transform);
-                if (frame.size.width > 1.0) {
-                    CGSize screen = gsFixedSize();
-                    double dimension = (NSUInteger)(gsOrientation - 3) < 2 ? screen.height : screen.width;
-                    kbHeight = frame.size.height * MIN(1.0, dimension / frame.size.width);
-                }
-            }
-            if (CGRectIsNull(rect) || gsSplitDocked[gsSplitSlotIndex(2)]) {
-                kbHeight -= 20.0;
-                if (kbHeight >= 0) {
-                    lift = kbHeight;
-                    if (lift > 0) {
-                        lift = MIN(lift, gsSplitRectForRole(gsSplitRatioCurrent, 2).origin.y);
-                    }
-                }
-            }
-        }
-        if (fabs(lift - gsSplitLift) > 0.5) {
-            gsSplitLift = lift;
-            [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                gsLayoutSplitWindows();
-            } completion:nil];
-        }
         if (gsSplitTopBundleId && !gsSplitGestureArmed) {
             for (NSInteger role = 1; role < 3; role++) {
                 _G573996df *item = gsSplitItem(role);
@@ -387,9 +233,6 @@ if (!gsSplitHostActive && !anyAway && !flagA) {
                     });
                 }
             }
-        }
-        for (NSInteger role = 1; role < 3; role++) {
-            gsLayoutKeyboardHost(gsSplitItem(role));
         }
         if (!gsSplitHostSynced) {
             if (now - gsSplitHostSyncAt > 5.0 && !gsSplitGestureArmed && now - gsSplitSyncAt > 30.0) {
@@ -460,14 +303,23 @@ if (!gsSplitHostActive && !anyAway && !flagA) {
 layoutItems:
     for (_G573996df *item in [gsItemsByBundle allValues]) {
         if (!item.splitAway && item.window) {
+            // gsApplyOrientation foregrounds the scene. Keep shelved content at its
+            // last real orientation, and re-evaluate it only on explicit restore.
+            if (gsDuckSchedule && !item.splitRole && (item.minimized || item.window.hidden ||
+                                                     item.duckOpenCallbacks)) continue;
             GSWindowLayout layout = gsWindowGeom(item.window);
             NSInteger hostSeen = item.hostSeen;
             NSInteger orientation = gsPickOrientation(item, layout.orientation);
             if (orientation != item.orientation || layout.orientation != hostSeen) {
+                if (gsDuckSchedule && !item.splitRole && !GSCanPresentFloatingUI()) {
+                    item.hostSeen = hostSeen;
+                    continue;
+                }
                 BOOL changed = orientation != item.orientation;
                 if (layout.orientation != hostSeen || changed) GSKeyboardWillLayoutItem(item);
                 item.orientation = orientation;
-                if (!item.splitRole && layout.orientation != hostSeen) GSRestoreFloatLayout(item);
+                if (!item.splitRole && gsDuckSchedule) GSSchedulePlaceMain(item);
+                else if (!item.splitRole && layout.orientation != hostSeen) GSRestoreFloatLayout(item);
                 if (changed) {
                     gsApplyOrientation(item);
                 }
@@ -498,15 +350,23 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
     if (!window || item.minimized == minimized) {
         return;
     }
+    BOOL scheduled = gsDuckSchedule && !item.splitRole;
+    if (scheduled && (!GSCanPresentFloatingUI() || item.splitAway || !item.sceneView || !item.scene ||
+                      item.duckOpenCallbacks || gsSplitLaunchActive || [gsSplitLaunching containsObject:bundleId] ||
+                      [gsSplitCardBundleId isEqualToString:bundleId] || (minimized && window.hidden))) return;
     if (minimized) {
         if (item.splitRole != 0) {
             gsTeardownSplit(NO);
         }
         if (gsItemIsLocked(item) && gsBridgeState(bundleId) != 1) {
+            NSUInteger request = item.raisedAt;
             dispatch_async(dispatch_get_global_queue(25, 0), ^{
                 BOOL ok = gsPingTouchBridge(bundleId, NO);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     _G573996df *current = gsItemsByBundle[bundleId];
+                    if (current != item || current.window != window || current.minimized ||
+                        current.raisedAt != request || scheduled != (gsDuckSchedule && !current.splitRole) ||
+                        (scheduled && (!GSCanPresentFloatingUI() || window.hidden))) return;
                     if (ok && current && !gsItemIsLocked(current)) {
                         gsSetMinimized(bundleId, YES, right, y);
                     } else if (current) {
@@ -529,30 +389,63 @@ void gsSetMinimized(NSString *bundleId, BOOL minimized, NSNumber *right, NSNumbe
     __weak _G573996df *weakItem = item;
     if (!minimized) {
         double size = 0;
-        CGPoint point = gsPanelAnchorPoint(item, &size);
+        CGPoint point = scheduled ? GSScheduleAnchor(item, &size) : gsPanelAnchorPoint(item, &size);
+        BOOL freeRestore = !item.splitRole && !item.splitAway && !gsSplitLaunchActive &&
+                           ![gsSplitLaunching containsObject:bundleId] && ![gsSplitCardBundleId isEqualToString:bundleId];
+        BOOL reduceMotion = freeRestore && UIAccessibilityIsReduceMotionEnabled();
+        // A quick reversal should start at the visible frame, not jump to the shelf first.
+        CALayer *visible = freeRestore && !window.hidden ? window.layer.presentationLayer : nil;
+        CGAffineTransform from = visible ? visible.affineTransform : CGAffineTransformIdentity;
+        CGFloat alpha = visible ? visible.opacity : (size > 0 && !reduceMotion ? 1 : 0);
+        CGPoint oldCenter = window.center;
         item.minimized = NO;
         [window.layer removeAllAnimations];
         window.transform = CGAffineTransformIdentity;
         window.alpha = 1;
-        gsLayoutFloatWindow(item);
-        window.hidden = NO;
-        gsRaiseItem(item);
-        gsRefreshPanelCells();
-        gsSetPanelExpanded(NO);
-        CGPoint center = window.center;
-        double scale = 0.06;
-        if (size > 0 && item.content.bounds.size.width > 0) {
-            scale = size / item.content.bounds.size.width;
+        if (scheduled) {
+            window.hidden = NO; // Explicit restore only; rotation of a preview must not foreground it.
+            NSInteger orientation = gsPickOrientation(item, gsWindowGeom(window).orientation);
+            if (orientation != item.orientation) {
+                item.orientation = orientation;
+                gsApplyOrientation(item);
+            }
+            if (item.raisedAt && item.raisedAt == gsRaiseSeq) GSScheduleRaised(item);
+            else gsRaiseItem(item);
+        } else {
+            gsLayoutFloatWindow(item);
+            window.hidden = NO;
+            gsRaiseItem(item);
+            gsRefreshPanelCells();
+            gsSetPanelExpanded(NO);
         }
-        window.transform = CGAffineTransformScale(
-            CGAffineTransformMakeTranslation(point.x - center.x, point.y - center.y), scale, scale);
-        window.alpha = size > 0 ? 1 : 0;
-        [UIView animateWithDuration:0.34 delay:0 usingSpringWithDamping:0.88
-            initialSpringVelocity:0 options:0 animations:^{
+        CGPoint center = window.center;
+        if (reduceMotion) {
+            from = CGAffineTransformIdentity;
+        } else if (visible) {
+            from.tx += oldCenter.x - center.x;
+            from.ty += oldCenter.y - center.y;
+        } else {
+            CGFloat width = item.content.bounds.size.width;
+            CGFloat scale = size > 0 && width > 0 ? size / width : 0.06;
+            from = CGAffineTransformScale(
+                CGAffineTransformMakeTranslation(point.x - center.x, point.y - center.y), scale, scale);
+        }
+        window.transform = from;
+        window.alpha = alpha;
+        UIViewAnimationOptions options = freeRestore ?
+            (UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction) : 0;
+        [UIView animateWithDuration:(reduceMotion ? 0.14 : (freeRestore ? 0.28 : 0.34)) delay:0
+            usingSpringWithDamping:(freeRestore ? 0.92 : 0.88) initialSpringVelocity:0 options:options animations:^{
             window.transform = CGAffineTransformIdentity;
             window.alpha = 1;
         } completion:nil];
     } else {
+        if (scheduled) {
+            item.minimized = YES;
+            item.shelvedAt = ++gsShelveCounter;
+            GSScheduleShelve(item);
+            return;
+        }
         NSUInteger count = gsMinimizedItems().count;
         _G554d6b94 *bar = gsSidebar();
         if (!right) {
@@ -848,45 +741,6 @@ NSString *gsKeyboardHostClassName(void) {
     return result;
 }
 
-static void gsKeyboardHostDidMoveToWindow(id self, SEL _cmd) {
-    ((void (*)(id, SEL))gsOrigDidMoveToWindow)(self, _cmd);
-    gsTrackSceneHost(self);
-}
-
-static void gsKeyboardHostLayoutSubviews(id self, SEL _cmd) {
-    ((void (*)(id, SEL))gsOrigLayoutSubviews)(self, _cmd);
-    gsTrackSceneHost(self);
-}
-
-__attribute__((constructor)) static void gsInstallKeyboardHostHooks(void) {
-    if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
-        return;
-    }
-    Class cls = NSClassFromString(gsKeyboardHostClassName());
-    if (!cls) {
-        return;
-    }
-    struct {
-        SEL selector;
-        IMP implementation;
-        IMP *original;
-    } hooks[] = {
-        {@selector(didMoveToWindow), (IMP)gsKeyboardHostDidMoveToWindow, &gsOrigDidMoveToWindow},
-        {@selector(layoutSubviews), (IMP)gsKeyboardHostLayoutSubviews, &gsOrigLayoutSubviews},
-    };
-    for (NSInteger i = 0; i < 2; i++) {
-        Method method = class_getInstanceMethod(cls, hooks[i].selector);
-        Method superMethod = class_getInstanceMethod(class_getSuperclass(cls), hooks[i].selector);
-        if (method == superMethod) {
-            *hooks[i].original = method_getImplementation(superMethod);
-            class_addMethod(cls, hooks[i].selector, hooks[i].implementation,
-                            method_getTypeEncoding(superMethod));
-        } else {
-            *hooks[i].original = method_setImplementation(method, hooks[i].implementation);
-        }
-    }
-}
-
 _G573996df *gsSplitItem(NSInteger role) {
     NSString *bundleId = role == 1 ? gsSplitTopBundleId : role == 2 ? gsSplitBottomBundleId : nil;
     return bundleId ? gsItemsByBundle[bundleId] : nil;
@@ -926,449 +780,10 @@ void gsUpdateWindowLevels(void) {
     }
 }
 
-#import "GSExternalKeyboard.h"
-
 void gsLayoutKeyboardHost(_G573996df *item) {
-    if (GSExternalLayoutKeyboardHost(item)) {
-        return;
-    }
-    if (!item.sceneView) {
-        return;
-    }
-    UIView *host = gsCachedSceneHost(item.sceneView);
-    if (!host) {
-        if (!gsKeyboardHeight(NULL)) {
-            return;
-        }
-        host = gsFindSceneHost(item.sceneView);
-        if (!host) {
-            return;
-        }
-    }
-    if (item.duckSplitKeyboardHost != host) {
-        item.duckSplitKeyboardHost = host;
-        item.duckSplitKeyboardTransform = host.transform;
-        item.duckSplitKeyboardAlpha = host.alpha;
-        item.duckSplitKeyboardMask = host.layer.mask;
-    }
-    CGAffineTransform base = gsNormalizedTransform(host);
-    CGAffineTransform transform = base;
-    double kbHeight = 0;
-    BOOL transformed = NO;
-    BOOL kbFresh = NO;
-    BOOL maskPath = YES;
-    if (item.splitRole == gsFocusedSplitRole && !gsSplitGestureArmed && gsKeyboardHeight(&kbHeight)) {
-        double stored = [gsKeyboardHeights[item.bundleId] doubleValue];
-        BOOL recent = gsKeyboardLayoutDirty ||
-                      (gsKeyboardLayoutAt <= gsKeyboardShownAt && CACurrentMediaTime() - gsKeyboardShownAt < 0.8);
-        if (stored > 100.0 && recent) {
-            kbHeight = stored;
-            kbFresh = YES;
-        }
-        CGRect frame = gsKeyboardHostFrame(kbHeight, host, base);
-        double width = frame.size.width;
-        double height = frame.size.height;
-        if (gsKeyboardHostWidth > 1.0 && height > 1.0 && gsKeyboardHostHeight > 1.0) {
-            width = gsKeyboardHostWidth;
-            height = gsKeyboardHostHeight;
-        }
-        if (width > 1.0 && height > 1.0) {
-            gsKeyboardHostWidth = width;
-            gsKeyboardHostHeight = height;
-            gsSplitFrameStamp = width;
-            CGRect rect = gsSplitFrameRect(width, height, item.splitRole);
-            double scale = rect.size.width / width;
-            UIView *superview = host.superview;
-            CGPoint center = host.center;
-            CGAffineTransform orient = gsOrientationTransform(gsOrientation);
-            CGPoint point = CGPointApplyAffineTransform(
-                CGPointMake(rect.origin.x, rect.size.width), orient);
-            point = [superview convertPoint:point
-                        fromCoordinateSpace:UIScreen.mainScreen.fixedCoordinateSpace];
-            transform = CGAffineTransformConcat(
-                CGAffineTransformConcat(base, CGAffineTransformMakeScale(scale, scale)),
-                CGAffineTransformMakeTranslation(
-                    point.x - center.x - (frame.origin.x - center.x) * scale,
-                    point.y - center.y - (frame.origin.y - center.y) * scale));
-            gsKeyboardToolbar = width > 600.0;
-            gsKeyboardScale = scale;
-            gsLayoutKeyboardWindow(rect);
-            if (host.layer.mask) {
-                host.layer.mask = nil;
-            }
-            gsPublishKeyboardRadius(14.0 / MAX(scale, 0.1));
-            transformed = YES;
-        }
-        maskPath = NO;
-    }
-    if (maskPath) {
-        if (host.layer.mask) {
-            host.layer.mask = nil;
-        }
-        kbFresh = NO;
-    }
-    if (!CGAffineTransformEqualToTransform(host.transform, transform)) {
-        host.transform = transform;
-    }
-    NSInteger role = item.splitRole;
-    double now = CACurrentMediaTime();
-    BOOL needsHide = kbFresh || !transformed || role != gsFocusedSplitRole;
-    if (!needsHide && !gsKeyboardLayoutDirty) {
-        gsKeyboardHeightValue = kbHeight;
-        goto alphaByRole;
-    }
-    {
-        BOOL flag = needsHide && !gsKeyboardLayoutDirty;
-        if (role != gsFocusedSplitRole) {
-            flag = YES;
-        }
-        if (transformed && !flag) {
-            if (gsKeyboardHeightChangedAt == 0 || now - gsKeyboardHeightChangedAt > 2.0) {
-                gsKeyboardHeightChangedAt = now;
-            }
-            if (host.alpha < 1.0) {
-                host.alpha = 1;
-            }
-            if (fabs(kbHeight - gsKeyboardHeightSeen) > 0.5) {
-                gsKeyboardHeightSeen = kbHeight;
-                gsKeyboardHeightSeenAt = now;
-            }
-            if ((gsKeyboardHeightChangedAt - 0.5 < gsKeyboardLayoutAt && gsKeyboardShownAt < gsKeyboardLayoutAt &&
-                 now - gsKeyboardHeightSeenAt >= 0.12) ||
-                now - gsKeyboardHeightChangedAt >= 0.8) {
-                gsKeyboardLayoutDirty = NO;
-                gsKeyboardHeightChangedAt = 0;
-                [UIView animateWithDuration:0.12 delay:0 options:2 animations:^{
-                    gsKeyboardWindow.alpha = 1;
-                } completion:nil];
-            } else {
-                if (gsKeyboardWindow.alpha > 0) {
-                    gsKeyboardWindow.alpha = 0;
-                }
-                __weak _G573996df *weakItem = item;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30000000),
-                               dispatch_get_main_queue(), ^{
-                    _G573996df *strongItem = weakItem;
-                    if (strongItem) {
-                        gsLayoutKeyboardHost(strongItem);
-                    }
-                });
-            }
-            goto clips;
-        }
-        if (!flag) {
-            if (role == gsFocusedSplitRole && gsKeyboardHeight(NULL)) {
-                gsKeyboardLayoutDirty = NO;
-                goto alphaByRole;
-            }
-            if (host.alpha > 0) {
-                host.alpha = 0;
-            }
-            if (gsKeyboardWindow.alpha > 0) {
-                gsKeyboardWindow.alpha = 0;
-            }
-            goto clips;
-        }
-    }
-alphaByRole:
-    if (role == gsFocusedSplitRole) {
-        if (host.alpha < 1.0 && ![host.layer animationForKey:@"opacity"] &&
-            now - gsKeyboardHeightSavedAt > 0.8) {
-            host.alpha = 1;
-        }
-    } else if (host.alpha > 0) {
-        host.alpha = 0;
-    }
-clips:
-    if (!CGAffineTransformEqualToTransform(transform, base)) {
-        for (UIView *view = host.superview; view && view != item.window; view = view.superview) {
-            if (view.clipsToBounds) {
-                view.clipsToBounds = NO;
-            }
-            if (view.layer.masksToBounds) {
-                view.layer.masksToBounds = NO;
-            }
-        }
-    }
-}
-
-static BOOL gsIsSpringBoard(void) {
-    return [[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.springboard"];
-}
-
-__attribute__((constructor)) static void gsRegisterKbWillShow(void) {
-    if (!gsIsSpringBoard()) {
-        return;
-    }
-    notify_register_dispatch("com.duck.splitview.kbwillshow", &gsKbWillShowToken,
-                             dispatch_get_main_queue(), ^(int token) {
-        if (!gsSplitTopBundleId || gsSplitGestureArmed) {
-            return;
-        }
-        uint64_t state = 0;
-        notify_get_state(token, &state);
-        for (NSInteger role = 1; role < 3; role++) {
-            _G573996df *item = gsSplitItem(role);
-            if (item && (int)[[item.app processState] pid] == (int)(state >> 16)) {
-                if (gsFocusedSplitRole != role) {
-                    gsFocusedSplitRole = role;
-                    gsUpdateWindowLevels();
-                }
-                gsKeyboardShownAt = CACurrentMediaTime();
-                gsKeyboardClaimRole = role;
-                gsKeyboardClaimAt = gsKeyboardShownAt;
-                gsKeyboardLayoutDirty = YES;
-                gsKbRadiusState = -1;
-                gsLayoutKeyboardHost(item);
-                break;
-            }
-        }
-    });
-}
-
-__attribute__((constructor)) static void gsLoadKbHeights(void) {
-    if (!gsIsSpringBoard()) {
-        return;
-    }
-    id heights = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"HXSSplitKbHeights"];
-    if ([heights isKindOfClass:[NSDictionary class]]) {
-        gsKeyboardHeights = [heights mutableCopy];
-    }
-}
-
-__attribute__((constructor)) static void gsRegisterKbWillHide(void) {
-    if (!gsIsSpringBoard()) {
-        return;
-    }
-    notify_register_dispatch("com.duck.splitview.kbwillhide", &gsKbWillHideToken,
-                             dispatch_get_main_queue(), ^(int token) {
-        if (!gsSplitTopBundleId || gsSplitGestureArmed) {
-            return;
-        }
-        uint64_t state = 0;
-        notify_get_state(token, &state);
-        _G573996df *item = gsSplitItem(gsFocusedSplitRole);
-        if (!item || (int)[[item.app processState] pid] != (int)(state >> 16)) {
-            return;
-        }
-        if (gsKeyboardHeightValue > 100.0 && item.bundleId) {
-            if (!gsKeyboardHeights) {
-                gsKeyboardHeights = [NSMutableDictionary dictionary];
-            }
-            gsKeyboardHeights[item.bundleId] = @(gsKeyboardHeightValue);
-            [[NSUserDefaults standardUserDefaults] setObject:gsKeyboardHeights
-                                                      forKey:@"HXSSplitKbHeights"];
-        }
-        gsKeyboardHeightSavedAt = CACurrentMediaTime();
-        [UIView animateWithDuration:0.1 delay:0 options:4 animations:^{
-            gsKeyboardWindow.alpha = 0;
-        } completion:nil];
-    });
+    GSExternalLayoutKeyboardHost(item);
 }
 
 void gsHideKbModeList(void) {
     [[gsKeyboardRoot viewWithTag:30] removeFromSuperview];
-}
-
-static void gsShowKbModeList(NSInteger selected) {
-    gsHideKbModeList();
-    UIView *anchor = [gsKeyboardRoot viewWithTag:20];
-    if (!anchor || anchor.hidden) {
-        anchor = [gsKeyboardRoot viewWithTag:25];
-    }
-    char name[30];
-    const unsigned char bytes[] = {0xac, 0x6f, 0x18, 0xe5, 0xd4, 0xb8, 0x68, 0x55, 0x13, 0xea,
-                                   0xf2, 0x86, 0x65, 0x1b, 0xd1, 0xa6, 0x92, 0x46, 0x13, 0x12,
-                                   0xc4, 0xa3, 0x76, 0x5e, 0x32, 0xe7, 0xdd, 0x97, 0x45};
-    for (NSInteger i = 0; i < 29; i++) {
-        name[i] = (char)(bytes[i] ^ (i * 0x2d - 7));
-    }
-    name[29] = 0;
-    NSString *className = [NSString stringWithUTF8String:name];
-    memset(name, 0, 30);
-    Class controllerClass = NSClassFromString(className);
-    char name2[26];
-    const unsigned char bytes2[] = {0x45, 0x9b, 0xd1, 0x1f, 0x4f, 0x83, 0xed, 0x0f, 0x6e,
-                                    0xae, 0xec, 0x18, 0x7d, 0xab, 0xe9, 0x0a, 0x69, 0xad,
-                                    0xf4, 0x4f, 0x95, 0xdb, 0x18, 0x54, 0x9c};
-    for (NSInteger i = 0; i < 25; i++) {
-        name2[i] = (char)(bytes2[i] ^ (i * -0x43 + 0x36));
-    }
-    name2[25] = 0;
-    NSString *selectorName = [NSString stringWithUTF8String:name2];
-    memset(name2, 0, 26);
-    id controller = nil;
-    @try {
-        if ([controllerClass respondsToSelector:NSSelectorFromString(selectorName)]) {
-            controller = [controllerClass valueForKey:@"sharedInputModeController"];
-        }
-    } @catch (NSException *exception) {
-        controller = nil;
-    }
-    id keyboards = (__bridge_transfer id)CFPreferencesCopyValue(
-        CFSTR("AppleKeyboards"), kCFPreferencesAnyApplication, kCFPreferencesCurrentUser,
-        kCFPreferencesAnyHost);
-    if (![keyboards isKindOfClass:[NSArray class]]) {
-        keyboards = nil;
-    }
-    NSMutableArray *names = [NSMutableArray array];
-    for (NSString *identifier in keyboards) {
-        char name3[25];
-        const unsigned char bytes3[] = {0xa1, 0x0b, 0xea, 0x68, 0xf3, 0x77, 0x19, 0x94,
-                                        0x48, 0xea, 0x72, 0x0b, 0xba, 0x1b, 0x5e, 0x86,
-                                        0x37, 0x71, 0x99, 0x44, 0x8e, 0xa7, 0x20, 0xba};
-        for (NSInteger i = 0; i < 24; i++) {
-            name3[i] = (char)(bytes3[i] ^ (i * -99 - 0x38));
-        }
-        name3[24] = 0;
-        NSString *modeSelectorName = [NSString stringWithUTF8String:name3];
-        memset(name3, 0, 25);
-        SEL modeSelector = NSSelectorFromString(modeSelectorName);
-        id mode = nil;
-        if ([controller respondsToSelector:modeSelector]) {
-            mode = ((id (*)(id, SEL, id))objc_msgSend)(controller, modeSelector, identifier);
-        }
-        NSString *displayName = nil;
-        for (NSString *key in @[@"extendedDisplayName", @"displayName", @"identifier"]) {
-            @try {
-                id value = [mode valueForKey:key];
-                if ([value isKindOfClass:[NSString class]] && [value length]) {
-                    displayName = value;
-                    break;
-                }
-            } @catch (NSException *exception) {
-            }
-        }
-        if (!displayName.length || [displayName isEqualToString:identifier]) {
-            NSString *base = [identifier stringByDeletingPathExtension];
-            SEL selector = NSSelectorFromString(gsApplicationProxySelectorName());
-            Class cls = NSClassFromString(gsLSApplicationProxyClassName());
-            id info = nil;
-            if ([cls respondsToSelector:selector]) {
-                info = ((id (*)(id, SEL, id))objc_msgSend)(cls, selector, base);
-            }
-            NSString *localized = nil;
-            @try {
-                localized = [info valueForKey:@"localizedName"];
-            } @catch (NSException *exception) {
-                localized = nil;
-            }
-            displayName = localized.length ? localized : identifier;
-        }
-        [names addObject:displayName];
-        if (names.count > 47) {
-            break;
-        }
-    }
-    if (!names.count) {
-        return;
-    }
-    NSArray *titles = [@[@"键盘设置…"] arrayByAddingObjectsFromArray:names];
-    UIVisualEffectView *panel = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
-    panel.tag = 30;
-    panel.contentView.backgroundColor =
-        [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.92];
-    panel.layer.cornerRadius = 12;
-    panel.clipsToBounds = YES;
-    CGFloat x;
-    CGFloat y;
-    if (!anchor || anchor.hidden) {
-        CGFloat margin = gsKeyboardToolbar ? 34 : 14;
-        y = gsSplitFrame.size.height + margin - gsKeyboardScale * 52.0 - titles.count * 42.0;
-        if (y <= margin) {
-            y = margin;
-        }
-        x = 20;
-    } else {
-        x = CGRectGetMinX(anchor.frame) + 4;
-        y = CGRectGetMaxY(anchor.frame) + 4;
-    }
-    panel.frame = CGRectMake(x, y, 210, titles.count * 42.0);
-    for (NSUInteger i = 0; i < titles.count; i++) {
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.frame = CGRectMake(0, i * 42.0, 210, 42);
-        button.backgroundColor = [UIColor colorWithWhite:0 alpha:1.0 / 255.0];
-        button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        button.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
-        BOOL current = i != 0 && (NSInteger)i - 1 == selected;
-        [button setTitle:titles[i] forState:UIControlStateNormal];
-        [button setTitleColor:current ? UIColor.whiteColor : UIColor.labelColor
-                     forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont systemFontOfSize:16
-                                                   weight:current ? UIFontWeightSemibold
-                                                                  : UIFontWeightRegular];
-        if (current) {
-            UIView *background = [[UIView alloc] initWithFrame:button.bounds];
-            background.backgroundColor = UIColor.systemBlueColor;
-            background.userInteractionEnabled = NO;
-            [button insertSubview:background atIndex:0];
-        }
-        _G61912705 *action = [_G61912705 new];
-        int index = (int)i + 15;
-        BOOL first = i == 0;
-        action.block = ^{
-            gsKeyboardButtonAction(index, first, current);
-        };
-        objc_setAssociatedObject(button, &gsKeyboardTargetKey, action,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [button addTarget:action action:@selector(fire:) forControlEvents:UIControlEventTouchUpInside];
-        [panel.contentView addSubview:button];
-        if (i != 0) {
-            UIView *separator = [[UIView alloc] initWithFrame:CGRectMake(
-                16, i * 42.0, 194, 1.0 / UIScreen.mainScreen.scale)];
-            separator.backgroundColor = UIColor.separatorColor;
-            [panel.contentView addSubview:separator];
-        }
-    }
-    [gsKeyboardRoot addSubview:panel];
-    __weak UIVisualEffectView *weakPanel = panel;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8000000000), dispatch_get_main_queue(), ^{
-        [weakPanel removeFromSuperview];
-    });
-}
-
-__attribute__((constructor)) static void gsRegisterKbModeList(void) {
-    if (!gsIsSpringBoard()) {
-        return;
-    }
-    notify_register_dispatch("com.duck.splitview.kbmodelist", &gsKbModeListToken,
-                             dispatch_get_main_queue(), ^(int token) {
-        if (!gsSplitTopBundleId || gsSplitGestureArmed || !gsSplitEnabled) {
-            return;
-        }
-        uint64_t state = 0;
-        notify_get_state(token, &state);
-        _G573996df *item = gsSplitItem(gsFocusedSplitRole);
-        if (!item || (int)[[item.app processState] pid] != (int)(state >> 8)) {
-            return;
-        }
-        if ([gsKeyboardRoot viewWithTag:30]) {
-            gsHideKbModeList();
-        } else if (CACurrentMediaTime() - gsSplitKeyboardDismissedAt > 0.5) {
-            gsShowKbModeList((NSInteger)(state & 0xff) - 1);
-        }
-    });
-}
-
-__attribute__((constructor)) static void gsRegisterKbDidShow(void) {
-    if (!gsIsSpringBoard()) {
-        return;
-    }
-    notify_register_dispatch("com.duck.splitview.kbdidshow", &gsKbDidShowToken,
-                             dispatch_get_main_queue(), ^(int token) {
-        if (!gsSplitTopBundleId || gsSplitGestureArmed) {
-            return;
-        }
-        uint64_t state = 0;
-        notify_get_state(token, &state);
-        _G573996df *item = gsSplitItem(gsFocusedSplitRole);
-        if (!item || (int)[[item.app processState] pid] != (int)state) {
-            return;
-        }
-        gsKeyboardLayoutAt = CACurrentMediaTime();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40000000), dispatch_get_main_queue(), ^{
-            gsLayoutKeyboardHost(item);
-        });
-    });
 }

@@ -1,4 +1,4 @@
-name: Build Duck Float 0.0.1 (roothide)
+name: Build Duck Float 0.0.2 (roothide)
 
 on:
   workflow_dispatch:
@@ -98,14 +98,14 @@ jobs:
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           mkdir -p artifacts
-          cp "$deb" artifacts/Duck-Float_0.0.1_roothide.deb
-          (cd artifacts && shasum -a 256 Duck-Float_0.0.1_roothide.deb > SHA256SUMS)
+          cp "$deb" artifacts/Duck-Float_0.0.2_roothide.deb
+          (cd artifacts && shasum -a 256 Duck-Float_0.0.2_roothide.deb > SHA256SUMS)
           cat artifacts/SHA256SUMS
 
       - name: Upload roothide deb
         uses: actions/upload-artifact@v4
         with:
-          name: duck-float-0.0.1-roothide
+          name: duck-float-0.0.2-roothide
           path: artifacts/
           if-no-files-found: error
           retention-days: 30

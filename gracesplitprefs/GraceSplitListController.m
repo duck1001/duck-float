@@ -1,6 +1,9 @@
 #import "GraceSplitListController.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <notify.h>
+#import "GSArcPrefsController.h"
+#import "GSFeaturePrefsController.h"
+#import "GSDuckGuideController.h"
 
 @implementation GraceSplitListController
 
@@ -16,54 +19,38 @@
 
 - (NSMutableArray *)specifiers {
     if (!_specifiers) {
-        NSMutableArray *specifiers = [NSMutableArray array];
-        for (PSSpecifier *specifier in [self loadSpecifiersFromPlistName:[self plistName] target:self]) {
-            if (![[specifier propertyForKey:@"key"] isEqualToString:@"log"]) {
-                [specifiers addObject:specifier];
-            }
-        }
-
-        UIWindow *window = nil;
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) {
-                continue;
-            }
-            for (UIWindow *candidate in ((UIWindowScene *)scene).windows) {
-                if (candidate.isKeyWindow || !window) {
-                    window = candidate;
-                }
-            }
-        }
-        if (window) {
-            UIEdgeInsets insets = window.safeAreaInsets;
-            CGFloat largest = insets.right;
-            if (largest <= insets.left) {
-                largest = insets.left;
-            }
-            if (largest <= insets.top) {
-                largest = insets.top;
-            }
-            if (largest != largest || (largest > 0 && largest <= 52)) {
-                NSIndexSet *indexes = [specifiers indexesOfObjectsPassingTest:^BOOL(PSSpecifier *specifier, NSUInteger idx, BOOL *stop) {
-                    return [[specifier propertyForKey:@"gsIslandOnly"] boolValue];
-                }];
-                [specifiers removeObjectsAtIndexes:indexes];
-            }
-        }
-
-        PSSpecifier *lastGroup = nil;
-        for (PSSpecifier *specifier in specifiers) {
-            if (specifier.cellType == 0) {
-                lastGroup = specifier;
-            }
-        }
-        NSString *footer = @"Duck 浮窗\n版本：0.0.1\n基于 GraceSplit 源码修改，保留原作者署名。\n开发版：未编译、未实机验证。";
-        [lastGroup setProperty:footer forKey:@"footerText"];
+        NSMutableArray *specifiers = [[self loadSpecifiersFromPlistName:[self plistName] target:self] mutableCopy];
         [self applyIconsToSpecifiers:specifiers];
         _specifiers = specifiers;
         [self gs_applyDependencies];
     }
     return _specifiers;
+}
+
+// UIKit screens are not PSViewControllers. Never pass one to controllerForSpecifier:.
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    PSSpecifier *spec = [self specifierAtIndexPath:indexPath];
+    NSString *page = [spec propertyForKey:@"duckPage"];
+    if (!page) { [super tableView:tableView didSelectRowAtIndexPath:indexPath]; return; }
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.presentedViewController || !self.view.window) return;
+    NSDictionary *pages = @{
+        @"GSArcPrefsController": [GSArcPrefsController class],
+        @"GSShadowPrefsController": [GSShadowPrefsController class],
+        @"GSKeyboardPrefsController": [GSKeyboardPrefsController class],
+        @"GSNotificationPrefsController": [GSNotificationPrefsController class],
+        @"GSDuckGuideController": [GSDuckGuideController class],
+    };
+    Class cls = pages[page];
+    if (!cls) return;
+    UIViewController *child = [[cls alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:child];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    child.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"返回" style:UIBarButtonItemStylePlain target:self action:@selector(duckDismiss:)];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+- (void)duckDismiss:(id)sender {
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (BOOL)gs_switchOn:(NSString *)key {
@@ -81,7 +68,8 @@
 
 - (NSArray *)gs_applyDependencies {
     BOOL enabled = [self gs_switchOn:@"enabled"];
-    BOOL floatOnly = [self gs_switchOn:@"floatOnly"];
+    BOOL classic = [self gs_switchOn:@"duckClassic"];
+    BOOL center = [self gs_switchOn:@"duckCenter"];
     NSMutableArray *changed = [NSMutableArray array];
     for (PSSpecifier *specifier in _specifiers) {
         NSString *key = [specifier propertyForKey:@"key"];
@@ -90,9 +78,8 @@
         }
         NSString *parent = [specifier propertyForKey:@"gsParent"];
         BOOL on = enabled && (!parent || [self gs_switchOn:parent]);
-        if (floatOnly &&
-            [@[@"bannerPair", @"bannerOnTop", @"breakOnClose", @"landscapeIsland",
-               @"compactKeyboard", @"kbToolbar", @"kbSpaceMic", @"kbWxGlobe", @"kbDockHeight"] containsObject:key]) on = NO;
+        if (classic && [[specifier propertyForKey:@"duckGesture"] boolValue]) on = NO;
+        if (center && [[specifier propertyForKey:@"duckNeedsFree"] boolValue]) on = NO;
         id current = [specifier propertyForKey:PSEnabledKey];
         if (!current || [current boolValue] != on) {
             [specifier setProperty:@(on) forKey:PSEnabledKey];

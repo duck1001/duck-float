@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SB = ROOT / 'gracesplit'
 PREF = ROOT / 'gracesplitprefs'
 DOMAIN = 'com.duck.splitview'
-VER = '0.0.1'
+VER = '0.0.2'
 NAME = 'Duck 浮窗'
 
 
@@ -72,15 +72,21 @@ check(len(keys) == len({r['key'] for r in keys}), 'duplicate root preferences')
 for r in keys:
     check(r.get('defaults') == DOMAIN and r.get('PostNotification') == DOMAIN+'.settingschanged', r['key'])
 defaults = {r['key']:r.get('default') for r in keys}
-check(defaults['enabled'] and defaults['floatOnly'] and defaults['rememberFloatLayout'] and
-      not defaults['bannerPair'] and defaults['holdPair'], 'startup defaults')
-detail = {r['detail'] for r in rows if r['cell'] == 'PSLinkCell' and 'detail' in r}
-expected = {'GSArcPrefsController', 'GSKeyboardPrefsController', 'GSNotificationPrefsController', 'GSShadowPrefsController'}
-check(expected <= detail, 'four root details')
+check(all(defaults[k] for k in ('enabled','rememberFloatLayout','holdPair','duckCenter','duckSchedule','duckKeep','duckCorner','duckTapClose','duckBottom')), 'startup defaults')
+check(not defaults['duckClassic'] and defaults['duckCount']==4 and not defaults['duckRight'], 'gesture and shelf defaults')
+check(not set(defaults).intersection({'compactKeyboard','kbToolbar','kbWxGlobe','kbSpaceMic','kbDockHeight','floatScale','floatOnly','bannerPair'}), 'retired controls')
+links = [r for r in rows if r['cell']=='PSLinkCell']
+check(all('detail' not in r for r in links), 'custom UIKit pages must bypass Preferences factory')
+detail = {r['duckPage'] for r in links}
+expected = {'GSArcPrefsController','GSKeyboardPrefsController','GSNotificationPrefsController','GSShadowPrefsController','GSDuckGuideController'}
+check(expected == detail, 'five custom pages')
+root = files[PREF/'GraceSplitListController.m']
+check('didSelectRowAtIndexPath:' in root and 'initWithRootViewController:child' in root and 'footerText' not in root, 'settings navigation')
+for page in expected: check('@"'+page+'": ['+page+' class]' in root, 'route '+page)
 prefs = '\n'.join(s for p,s in files.items() if p.parent == PREF and p.suffix == '.m')
 for cls in expected:
     check(prefs.count('@implementation '+cls) == 1, cls)
-print('OK  5 plists, package, defaults,', len(keys), 'root keys and 4 details')
+print('OK  5 plists, package, defaults,', len(keys), 'root keys and 5 UIKit pages')
 
 sizes=[]
 for i,suffix in enumerate(('', '@2x', '@3x'), 1):
@@ -115,7 +121,7 @@ for filename, tokens in required.items():
         check(token in clean[SB/filename], filename+': '+token)
 print('OK  shared extension declarations:',len(defined),'; key integration points:',sum(map(len,required.values())))
 
-feature_keys = '''arcEnabled arcSide arcAppLayers arcToolLayers arcApplications arcTools arcOpenMode
+feature_keys = '''arcEnabled arcSide arcAppLayers arcToolLayers arcApplications arcTools
 arcEdgeMargin arcTriggerSize arcSensitivity arcHideDuringCapture arcExcludedApps arcUseSystemGesture
 shadowEnabled shadowColor shadowOpacity shadowBlur shadowSpread shadowOffsetX shadowOffsetY shadowInactiveFactor
 shadowDarkSeparate shadowDarkColor shadowDarkOpacity shelfShadowEnabled keyboardPlacement keyboardAvoidance
@@ -123,7 +129,7 @@ keyboardAppModes notificationPullAction notificationPullDistance'''.split()
 for key in feature_keys:
     quoted = '"' + key + '"'
     check(quoted in prefs and quoted in runtime, 'missing UI or runtime key: '+key)
-channels = ['kbaction','kbcorners','kbdidshow','kbextglobe','kbheight.%d','kbmodelist','kbnoavoid','kborient','kbradius','kbwillhide','kbwillshow','compactkeyboard','keyboard.report','keyboard.floatlease','keyboard.query.%d']
+channels = ['keyboard.report','keyboard.floatlease','keyboard.query.%d','keyboard.v1.%d.']
 for channel in channels:
     key = '"' + DOMAIN + '.' + channel + '"'
     check(key in runtime and key in appside + files[SB/'GSExternalKeyboard.h'], 'IPC: ' + channel)

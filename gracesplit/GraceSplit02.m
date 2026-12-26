@@ -274,6 +274,14 @@ CGPoint gsInverseTransformPoint(NSString *bundleId, CGPoint point) {
 }
 
 
+void GSDuckUpdateChrome(_G573996df *item) {
+    item.dots.hidden = !gsDuckClassic;
+    if (!gsDuckClassic && !item.controls.hidden) gsSetControlsVisible(item, NO);
+    for (NSUInteger i = 2; i < item.duckCorners.count; i++) {
+        item.duckCorners[i].userInteractionEnabled = !gsDuckClassic;
+    }
+}
+
 void gsLayoutFloatWindow(_G573996df *item) {
     if (item.minimized) {
         return;
@@ -401,33 +409,11 @@ void gsLayoutFloatWindow(_G573996df *item) {
         item.dots.image = gsDotsImage(dotSize);
     }
     CGFloat grip = MIN(MAX(10.0, round(ratio * 14.0)), 18.0);
-    CGFloat gripWidth = MAX(round(width * 0.3), grip + grip);
-    NSArray<NSNumber *> *sizes = @[@(gripWidth + 28.0), @(grip + 28.0 + 8.0),
-                                   @(gripWidth + 28.0), @(grip + 28.0 + 8.0),
-                                   @(grip + 28.0)];
-    for (NSUInteger i = 0; i < item.gripSizes.count && i < sizes.count; i++) {
-        [(NSLayoutConstraint *)item.gripSizes[i] setConstant:sizes[i].doubleValue];
-    }
-    CGFloat corner = item.clip.layer.cornerRadius > 0 ? item.clip.layer.cornerRadius : 16.0;
-    if (item.arcs.count == 2) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        CGFloat arcSize = MAX(ceil(corner) + 10.0, 34.0);
-        [(CALayer *)item.arcs[0] setFrame:CGRectMake(width - arcSize, height - arcSize, arcSize, arcSize)];
-        [(CALayer *)item.arcs[1] setFrame:CGRectMake(0, height - arcSize, arcSize, arcSize)];
-        CGFloat radius = MAX(2.0, corner - 5.0);
-        for (NSUInteger i = 0; i < 2; i++) {
-            CGFloat centerArcX = i == 0 ? arcSize - corner : corner;
-            CGFloat start = i == 0 ? 0.1 : 1.6707963267948966;
-            CGFloat end = i == 0 ? 1.4707963267948965 : 3.041592653589793;
-            UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(centerArcX, arcSize - corner)
-                                                                radius:radius
-                                                            startAngle:start
-                                                              endAngle:end
-                                                             clockwise:YES];
-            [(CAShapeLayer *)item.arcs[i] setPath:path.CGPath];
-        }
-        [CATransaction commit];
+    CGFloat gripWidth = MIN(36.0, round(width * .24));
+    for (NSUInteger i = 0; i < item.gripSizes.count; i++) {
+        NSLayoutConstraint *constraint = item.gripSizes[i];
+        CGFloat length = i == 4 ? grip : (i % 2 ? grip + 8 : gripWidth);
+        if (constraint.constant != length + 28) constraint.constant = length + 28;
     }
     item.content.center = CGPointMake(width * 0.5 + 28.0, height * 0.5 + 28.0);
     item.content.transform = gsLookTransform(width, height, item, hostTransform);
@@ -554,6 +540,7 @@ void gsRefreshPanelCells(void) {
             cell.targets = @[closeTarget, focusTarget];
             UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:cell.tap
                                                                                   action:@selector(fire:)];
+            tap.delegate = panel; // Exclude the preview's control buttons from swap taps.
             [cell addGestureRecognizer:tap];
             NSString *name = [item.app displayName];
             cell.accessibilityLabel = name ?: bundleId;
@@ -1360,8 +1347,6 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     dragTarget.block = (void (^)(void))^(UIGestureRecognizer *gesture) {
         gsDragItem(weakItem, bundleId, &dragStartPoint, &dragStartSpot, &dragFlag, gesture);
     };
-    _G61912705 *resizeTarget0 = gsMakeResizeTarget(item, NO);
-    _G61912705 *resizeTarget1 = gsMakeResizeTarget(item, YES);
     __block double pinchStartScale = 0;
     __block CGPoint pinchStartSpot = CGPointZero;
     __block double pinchAnchorX = 0;
@@ -1379,15 +1364,23 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         gsMinimizeBundle(bundleId);
     };
     [item.targets addObjectsFromArray:@[focusTarget, closeTarget, dragTarget,
-                                        resizeTarget0, resizeTarget1, minimizeTarget]];
+                                        minimizeTarget]];
     SEL iconSel = sel_registerName("_applicationIconImageForBundleIdentifier:format:scale:");
     if ([UIImage respondsToSelector:iconSel]) {
         item.iconImage = ((UIImage *(*)(id, SEL, NSString *, NSInteger, CGFloat))objc_msgSend)(
             UIImage.class, iconSel, bundleId, 2, UIScreen.mainScreen.scale);
     }
     _G61912705 *grabberTapTarget = [_G61912705 new];
-    grabberTapTarget.block = ^{
-        gsToggleControls(weakItem);
+    grabberTapTarget.block = (void (^)(void))^(UITapGestureRecognizer *tap) {
+        _G573996df *live = weakItem;
+        if (!live.window || live.minimized || live.splitRole || live.resizing ||
+            gsItemsByBundle[bundleId] != live || !GSCanPresentFloatingUI()) return;
+        BOOL top = tap.view == live.grabber;
+        if (gsDuckClassic) { if (top) gsToggleControls(live); return; }
+        if (!gsDuckTapClose) return;
+        CGFloat w = CGRectGetWidth(live.content.bounds);
+        CGFloat dx = fabs([tap locationInView:live.content].x - w * .5);
+        if (dx <= MIN(48, MAX(22, w * .17))) gsCloseBundle(bundleId);
     };
     [item.targets addObject:grabberTapTarget];
     _Ge4c26db8 *grabber = [_Ge4c26db8 new];
@@ -1399,10 +1392,11 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     dots.tintColor = UIColor.systemGrayColor;
     [grabber addSubview:dots];
     item.dots = dots;
-    [grabber addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:dragTarget
-                                                                          action:@selector(fire:)]];
-    [grabber addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:grabberTapTarget
-                                                                          action:@selector(fire:)]];
+    UIPanGestureRecognizer *movePan = [[UIPanGestureRecognizer alloc] initWithTarget:dragTarget action:@selector(fire:)];
+    UITapGestureRecognizer *topTap = [[UITapGestureRecognizer alloc] initWithTarget:grabberTapTarget action:@selector(fire:)];
+    [topTap requireGestureRecognizerToFail:movePan];
+    [grabber addGestureRecognizer:movePan];
+    [grabber addGestureRecognizer:topTap];
     _G61912705 *grabberLongTarget = [_G61912705 new];
     grabberLongTarget.block = (void (^)(void))^(UILongPressGestureRecognizer *gesture) {
         gsLongPressDrag(weakItem, gesture);
@@ -1449,40 +1443,35 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     item.controls = controls;
     UIView *overlay = [UIView new];
     overlay.userInteractionEnabled = NO;
-    NSMutableArray *arcs = [NSMutableArray array];
     NSMutableArray *grips = [NSMutableArray array];
-    for (NSUInteger i = 0; i < 2; i++) {
+    _G61912705 *shelfTarget = [_G61912705 new];
+    shelfTarget.block = ^{
+        _G573996df *live = weakItem;
+        if (gsDuckCorner && live.window && !live.minimized && !live.resizing && !live.splitRole &&
+            gsItemsByBundle[bundleId] == live && GSCanPresentFloatingUI())
+            gsSetMinimized(bundleId, YES, @(gsDuckRight), @(.5));
+    };
+    [item.targets addObject:shelfTarget];
+    // 0 bottom right, 1 bottom left, 2 top right, 3 top left.
+    for (NSUInteger i = 0; i < 4; i++) {
         _Ge4c26db8 *grip = [_Ge4c26db8 new];
         grip.translatesAutoresizingMaskIntoConstraints = NO;
-        grip.backgroundColor = [UIColor colorWithWhite:0 alpha:0.00392156862745098];
-        CAShapeLayer *arc = [CAShapeLayer layer];
-        CGFloat centerX = i == 0 ? 18.0 : 16.0;
-        CGFloat start = i == 0 ? 0.1 : 1.6707963267948966;
-        CGFloat end = i == 0 ? 1.4707963267948965 : 3.041592653589793;
-        UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(centerX, 18.0)
-                                                            radius:11.0
-                                                        startAngle:start
-                                                          endAngle:end
-                                                         clockwise:YES];
-        arc.path = path.CGPath;
-        arc.fillColor = NULL;
-        arc.strokeColor = UIColor.systemGrayColor.CGColor;
-        arc.lineWidth = 4.0;
-        arc.lineCap = kCALineCapRound;
-        arc.opacity = 0;
-        [overlay.layer addSublayer:arc];
-        [arcs addObject:arc];
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
-            initWithTarget:(i == 0 ? resizeTarget0 : resizeTarget1) action:@selector(fire:)];
-        pan.cancelsTouchesInView = NO;
+        grip.backgroundColor = UIColor.clearColor;
+        _G61912705 *target = gsMakeResizeTarget(item, i);
+        [item.targets addObject:target];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:target action:@selector(fire:)];
+        pan.maximumNumberOfTouches = 1;
         [grip addGestureRecognizer:pan];
-        grip.onTouch = ^(BOOL touching) {
-            gsArcsVisibilityChanged(weakItem, touching);
-        };
+        if (i >= 2) {
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:shelfTarget action:@selector(fire:)];
+            [tap requireGestureRecognizerToFail:pan];
+            [grip addGestureRecognizer:tap];
+        }
         [content addSubview:grip];
         [grips addObject:grip];
     }
-    item.arcs = arcs;
+    item.duckCorners = [grips copy];
+    GSDuckUpdateChrome(item);
     overlay.frame = content.bounds;
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [content insertSubview:overlay aboveSubview:clip];
@@ -1532,8 +1521,11 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
     _Ge4c26db8 *pinchGrip = [_Ge4c26db8 new];
     pinchGrip.translatesAutoresizingMaskIntoConstraints = NO;
     pinchGrip.backgroundColor = [UIColor colorWithWhite:0 alpha:0.00392156862745098];
-    [pinchGrip addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:pinchTarget
-                                                                           action:@selector(fire:)]];
+    UIPanGestureRecognizer *bottomPan = [[UIPanGestureRecognizer alloc] initWithTarget:pinchTarget action:@selector(fire:)];
+    UITapGestureRecognizer *bottomTap = [[UITapGestureRecognizer alloc] initWithTarget:grabberTapTarget action:@selector(fire:)];
+    [bottomTap requireGestureRecognizerToFail:bottomPan];
+    [pinchGrip addGestureRecognizer:bottomPan];
+    [pinchGrip addGestureRecognizer:bottomTap];
     [content addSubview:pinchGrip];
     UIView *homeBar = [UIView new];
     homeBar.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1549,7 +1541,18 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
                        [grip1.heightAnchor constraintEqualToConstant:42.0],
                        [pinchGrip.heightAnchor constraintEqualToConstant:42.0]];
     [NSLayoutConstraint activateConstraints:item.gripSizes];
-    item.chrome = @[grabber, grip0, grip1, pinchGrip, homeBar];
+    UIView *tr = grips[2], *tl = grips[3];
+    item.chrome = @[grabber, grip0, grip1, pinchGrip, homeBar, tr, tl];
+    [NSLayoutConstraint activateConstraints:@[
+        [tr.topAnchor constraintEqualToAnchor:grabber.topAnchor],
+        [tl.topAnchor constraintEqualToAnchor:grabber.topAnchor],
+        [tr.trailingAnchor constraintEqualToAnchor:grip0.trailingAnchor],
+        [tl.leadingAnchor constraintEqualToAnchor:grip1.leadingAnchor],
+        [tr.widthAnchor constraintEqualToAnchor:grip0.widthAnchor],
+        [tl.widthAnchor constraintEqualToAnchor:grip1.widthAnchor],
+        [tr.heightAnchor constraintEqualToAnchor:grabber.heightAnchor],
+        [tl.heightAnchor constraintEqualToAnchor:grabber.heightAnchor],
+    ]];
     item.stripHeight = [grabber.heightAnchor constraintEqualToConstant:48.0];
     item.dotsY = [dots.centerYAnchor constraintEqualToAnchor:content.topAnchor constant:10.0];
     [NSLayoutConstraint activateConstraints:@[
@@ -1611,10 +1614,23 @@ void gsBuildFloatWindow(CGPoint spot, _G573996df *item) {
         }
     }
     if (!GSCanPresentFloatingUI() || gsItemsByBundle[item.bundleId] != item) return;
-    window.hidden = NO;
-    window.transform = CGAffineTransformMakeScale(0.6, 0.6);
+    if (item.splitRole || gsSplitLaunchActive || [gsSplitLaunching containsObject:bundleId]) {
+        window.hidden = NO;
+        window.transform = CGAffineTransformMakeScale(0.6, 0.6);
+        window.alpha = 0;
+        [UIView animateWithDuration:0.25 delay:0 options:0x20000 animations:^{
+            gsResetView(window);
+        } completion:nil];
+        return;
+    }
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    window.transform = reduceMotion ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.84, 0.84);
     window.alpha = 0;
-    [UIView animateWithDuration:0.25 delay:0 options:0x20000 animations:^{
-        gsResetView(window);
-    } completion:nil];
+    window.hidden = NO;
+    [UIView animateWithDuration:(reduceMotion ? 0.14 : 0.22) delay:0
+        usingSpringWithDamping:0.92 initialSpringVelocity:0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+        animations:^{
+            gsResetView(window);
+        } completion:nil];
 }

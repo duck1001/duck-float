@@ -1,4 +1,5 @@
 #import "GraceSplit.h"
+#import "GSScheduler.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
@@ -118,6 +119,11 @@ void gsLayoutSidebar(BOOL rebuildCells) {
     if (!sidebar.window) {
         return;
     }
+    if (gsDuckSchedule) {
+        // Drag hints call with NO for every movement; the fixed rail does not follow them.
+        if (rebuildCells) GSScheduleLayout(sidebar);
+        return;
+    }
     BOOL hasMinimized = NO;
     for (_G573996df *item in gsItemsByBundle.allValues) {
         if (item.window && item.minimized) {
@@ -226,10 +232,13 @@ void gsPlaceSidebarWindow(CGRect frame, UIWindow *window, UIView *root) {
     CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     CGRect applied = CGRectApplyAffineTransform(
         CGRectMake(0, 0, frame.size.width, frame.size.height), layout.snapped);
+    // The snapped transform rotates local content but has zero translation.
+    // Window centers must include the scene-origin offset in landscape.
+    CGAffineTransform placement = gsDuckSchedule ? layout.transform : layout.snapped;
     window.frame = CGRectMake(
-        round(layout.snapped.tx + center.y * layout.snapped.c +
+        round(placement.tx + center.y * layout.snapped.c +
               center.x * layout.snapped.a - applied.size.width * 0.5),
-        round(layout.snapped.ty + center.y * layout.snapped.d +
+        round(placement.ty + center.y * layout.snapped.d +
               center.x * layout.snapped.b - applied.size.height * 0.5),
         applied.size.width, applied.size.height);
     root.transform = CGAffineTransformIdentity;
@@ -547,9 +556,7 @@ NSArray *gsIconColors(UIImage *image) {
 }
 
 void gsCloseScreen(NSString *bundleId) {
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:@"MCPVScreenUserClosed" object:bundleId];
-    gsCloseItemForBundle(bundleId);
+    gsCloseBundle(bundleId);
 }
 
 void gsCloseScreenAndCollapse(NSString *bundleId) {
@@ -587,7 +594,8 @@ UIButton *gsControlButton(UIColor *color, NSString *symbol, _G61912705 *target) 
 }
 
 void gsCellTap(_Ga28eeb66 *cell, NSString *bundleId, UIPanGestureRecognizer *gesture) {
-    if (!cell) {
+    if (!cell || (gsDuckSchedule && (!GSCanPresentFloatingUI() || !cell.item.minimized ||
+                                     cell.item != gsItemsByBundle[bundleId]))) {
         return;
     }
     if ([gesture locationInView:cell].y > cell.dotsBottom) {
@@ -973,9 +981,7 @@ void gsThrowBumpCheck(_G573996df *item, NSUInteger seq) {
 }
 
 void gsCloseScreenBlock(NSString *bundleId) {
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:@"MCPVScreenUserClosed" object:bundleId];
-    gsCloseItemForBundle(bundleId);
+    gsCloseBundle(bundleId);
 }
 
 NSString *gsSwitcherLayerClassName(void) {

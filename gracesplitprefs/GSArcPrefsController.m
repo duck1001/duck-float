@@ -294,7 +294,7 @@ static UIImage *GSAPIcon(NSString *bundle) {
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    switch (section) { case 0:return 2; case 1:return 5; case 2:return 4; default:return 2; }
+    switch (section) { case 0:return 2; case 1:return 4; case 2:return 4; default:return 2; }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return @[@"Duck 浮窗 · 内置启动器", @"应用、工具与层数", @"底角手势", @"录屏与排除应用"][section];
@@ -302,7 +302,7 @@ static UIImage *GSAPIcon(NSString *bundle) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     switch (section) {
         case 0: return @"从所选底角向屏幕内拖动，按方向与距离选择，松手执行。回到圆心或移出圆盘后松手取消。内置实现，不依赖第三方 Arc；不播放音效、不产生震动。锁屏或总开关关闭时不可用。";
-        case 1: return @"App 可设为无或 1–4 层，工具为 0–3 层；设为无就不显示该类内容。工具在内、App 在外，左右镜像。应用超过单页容量时，最外层提供翻页箭头；停留 0.7 秒翻页，移向应用再松手。未选 App 会提示去设置。纯浮窗模式开启时，打开方式强制为自由浮窗，不受此处全屏选择影响。";
+        case 1: return @"App 可设为无或 1–4 层，工具为 0–3 层；设为无就不显示该类内容。工具在内、App 在外，左右镜像。应用超过单页容量时，最外层提供翻页箭头；停留 0.7 秒翻页，移向应用再松手。未选 App 会提示去设置。选中的应用以自由浮窗打开。";
         case 2: return @"边距从屏幕安全区内缘计算，自动适配横竖屏；旋转或修改偏好会取消当前手势。灵敏度越高，所需拖动越短。默认优先使用系统手势视图，只有从底角热区向内划过阈值才识别，不主动延迟点击。系统可能优先识别其他手势；如划不出圆盘，可关闭该选项。关闭或系统视图不可用时改用独立小热区，热区内从按下起接收触摸，无法跨 App 返还点击。可调整热区和边距减少冲突。";
         default: return @"录屏/屏幕镜像隐藏仅根据 UIScreen.isCaptured 及系统通知收起圆盘和热区；通知延迟或系统差异可能留下首帧，不能保证完全不可见。截图通知发生在截图之后，只能事后收起，不能阻止或移除本次截图中的圆盘。不使用内容保护机制。排除列表非空但无法读取前台 App 时，为避免误触会保守暂停圆盘。";
     }
@@ -321,10 +321,6 @@ static UIImage *GSAPIcon(NSString *bundle) {
     GSArcControlCell *cell = [[GSArcControlCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     GSArcKeySegment *control = [[GSArcKeySegment alloc] initWithItems:items]; control.preferenceKey = key;
     control.selectedSegmentIndex = (NSInteger)GSAPNumber(key, fallback, 0, items.count - 1);
-    if ([key isEqualToString:@"arcOpenMode"] && GSAPNumber(@"floatOnly", 1, 0, 1) != 0) {
-        control.selectedSegmentIndex = 0; control.enabled = NO;
-        control.accessibilityHint = @"主设置已启用纯浮窗模式，此处强制为自由浮窗";
-    }
     control.accessibilityLabel = title;
     [control addTarget:self action:@selector(segmentChanged:) forControlEvents:UIControlEventValueChanged];
     [cell installControl:control title:title]; return cell;
@@ -370,8 +366,7 @@ static UIImage *GSAPIcon(NSString *bundle) {
             case 0:return [self linkCell:@"arcApplications" title:@"选择应用与顺序"];
             case 1:return [self segmentCell:@"arcAppLayers" title:@"App 层数" items:@[@"无", @"1", @"2", @"3", @"4"] fallback:2];
             case 2:return [self linkCell:@"arcTools" title:@"选择工具与顺序"];
-            case 3:return [self segmentCell:@"arcToolLayers" title:@"工具层数" items:@[@"无", @"1", @"2", @"3"] fallback:1];
-            default:return [self segmentCell:@"arcOpenMode" title:@"应用打开方式（纯浮窗模式强制自由浮窗）" items:@[@"自由浮窗", @"全屏"] fallback:0];
+            default:return [self segmentCell:@"arcToolLayers" title:@"工具层数" items:@[@"无", @"1", @"2", @"3"] fallback:1];
         }
     }
     if (section == 2) {

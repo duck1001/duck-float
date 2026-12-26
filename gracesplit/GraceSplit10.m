@@ -183,7 +183,8 @@ BOOL gsStringContainsWord(id object, NSString *word) {
     }
 }
 
-void gsWaitForScene(_G573996df *item, NSInteger retries, void (^done)(NSString *error)) {
+static void gsPollLaunchScene(_G573996df *item, NSInteger retries, CFTimeInterval startedAt,
+                              void (^done)(NSString *error)) {
     if (!item || gsItemsByBundle[item.bundleId] != item || !GSCanPresentFloatingUI()) {
         done(@"窗口请求已取消或设备已锁定");
         return;
@@ -199,14 +200,33 @@ void gsWaitForScene(_G573996df *item, NSInteger retries, void (^done)(NSString *
         done([NSString stringWithFormat:@"%@ 打不开，系统拒绝启动（可能已不再可用或证书失效），先在主屏幕点开看看", name]);
         return;
     }
-    if (retries > 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250000000), dispatch_get_main_queue(), ^{
-            gsWaitForScene(item, retries - 1, done);
+    // Free windows spend the original 48 x 250 ms budget by elapsed time, not probe count.
+    const CFTimeInterval tick = 0.25;
+    CFTimeInterval elapsed = startedAt ? CACurrentMediaTime() - startedAt : 0;
+    CFTimeInterval remaining = retries * tick - elapsed;
+    if (remaining > 0) {
+        CFTimeInterval delay = tick;
+        if (startedAt) {
+            if (elapsed < 0.50) delay = 0.05;
+            else if (elapsed < 1.50) delay = 0.10;
+        } else {
+            --retries; // Preserve the split / hidden launch cadence and retry count.
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MIN(delay, remaining) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            gsPollLaunchScene(item, retries, startedAt, done);
         });
         return;
     }
     NSString *name = [item.app displayName] ?: item.bundleId;
     done([NSString stringWithFormat:@"%@ 暂时打不开，请先正常打开一次再试", name]);
+}
+
+void gsWaitForScene(_G573996df *item, NSInteger retries, void (^done)(NSString *error)) {
+    // Capture once: split launch flags may be scoped to the initial synchronous call.
+    BOOL freeLaunch = retries > 0 && item && !item.splitRole && !gsSplitLaunchActive &&
+                      ![gsSplitLaunching containsObject:item.bundleId];
+    gsPollLaunchScene(item, retries, freeLaunch ? CACurrentMediaTime() : 0, done);
 }
 
 void gsRecordLaunchError(_G573996df *item, id result, NSError *error) {
@@ -284,9 +304,24 @@ void gsFocusBundle(NSString *bundleId) {
 }
 
 void gsCloseBundle(NSString *bundleId) {
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"MCPVScreenUserClosed"
-                                                        object:bundleId];
-    gsCloseItemForBundle(bundleId);
+    _G573996df *item = bundleId.length ? gsItemsByBundle[bundleId] : nil;
+    if (!item.window) return;
+    BOOL exitRequested = !gsDuckKeep && !item.splitRole && !item.splitAway &&
+        ![bundleId isEqualToString:@"com.apple.springboard"] && !gsAppIsForeground(bundleId);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"MCPVScreenUserClosed" object:bundleId];
+    if (gsItemsByBundle[bundleId] != item) return;
+    gsCloseItem(item, YES);
+    if (!exitRequested || gsItemsByBundle[bundleId] || gsAppIsForeground(bundleId)) return;
+    // Ask the system service only for an explicit user close, never for a switch,
+    // an automatic demotion, a lock transition, or an unsuccessful launch.
+    Class serviceClass = NSClassFromString(@"FBSSystemService");
+    id service = [serviceClass respondsToSelector:NSSelectorFromString(@"sharedService")] ?
+        ((id (*)(id,SEL))objc_msgSend)(serviceClass, NSSelectorFromString(@"sharedService")) : nil;
+    SEL request = NSSelectorFromString(@"terminateApplication:forReason:andReport:withDescription:");
+    if ([service respondsToSelector:request]) {
+        ((void (*)(id, SEL, NSString *, NSInteger, BOOL, NSString *))objc_msgSend)(
+            service, request, bundleId, 1, NO, @"Duck Float: user closed window");
+    } else gsShowToast(@"已关闭浮窗，系统未提供退出接口", 0, 2);
 }
 
 void gsMinimizeBundle(NSString *bundleId) {
@@ -500,21 +535,6 @@ void gsSplitButtonTapped(NSString *bundleId) {
     }
 }
 
-void gsSetArcsOpacity(_G573996df *item, BOOL visible) {
-    [CATransaction begin];
-    [CATransaction setAnimationDuration:visible ? 0.12 : 0.3];
-    for (CALayer *arc in item.arcs) {
-        arc.opacity = (float)visible;
-    }
-    [CATransaction commit];
-}
-
-void gsArcsVisibilityChanged(_G573996df *item, BOOL visible) {
-    if (item) {
-        gsSetArcsOpacity(item, visible);
-    }
-}
-
 void gsHomeButtonTapped(_G573996df *item) {
     if (!item) {
         return;
@@ -593,6 +613,16 @@ void gsDragItem(_G573996df *item, NSString *bundleId, CGPoint *startPoint,
         if (item.minimized) {
             item.spot = *startSpot;
         }
+    } else if (gsDuckBottom && !edge && !item.splitRole && !item.minimized &&
+               gesture.state == UIGestureRecognizerStateEnded &&
+               GSDuckAtBottom(height, CGRectGetHeight(item.content.bounds) * .5, startSpot->y * height,
+                              point.x - startPoint->x, point.y - startPoint->y) &&
+               gsItemsByBundle[bundleId] == item && GSCanPresentFloatingUI()) {
+        item.spot = *startSpot;
+        item.lift = 0;
+        item.bump = CGPointZero;
+        gsCloseAndRelaunch(bundleId);
+        return;
     } else if (gesture.state == UIGestureRecognizerStateEnded && *flag) {
         gsThrowItem(velocity, item);
     } else if (item.lift != 0) {
@@ -617,6 +647,7 @@ CGPoint gsGesturePointForItem(UIGestureRecognizer *gesture, _G573996df *item) {
 
 
 void gsUpdateEdgeHint(double y, BOOL edge, BOOL right) {
+    if (gsDuckSchedule) return;
     _G554d6b94 *panel;
     BOOL changed = NO;
     if (!edge) {
@@ -658,7 +689,7 @@ CGPoint gsFixedPointForItem(CGPoint point, _G573996df *item) {
 }
 
 
-void gsResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, BOOL *small,
+static void gsClassicResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, BOOL *small,
                   double *startWantScale, CGPoint *startSpot, double *look,
                   CGPoint *anchor, CGPoint *startPoint, UIGestureRecognizer *gesture) {
     if (!item) {
@@ -719,7 +750,6 @@ void gsResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, BOOL *small,
         return;
     }
     item.resizing = NO;
-    gsSetArcsOpacity(item, NO);
     CGPoint velocity = [(UIPanGestureRecognizer *)gesture velocityInView:item.content];
     double velocityX = rightSide ? velocity.x : -velocity.x;
     BOOL shrink = velocity.y < 300.0 && fmax(-velocity.y, velocityX) >= 900.0 &&
@@ -750,7 +780,9 @@ void gsResizeItem(_G573996df *item, BOOL rightSide, CGSize *size, BOOL *small,
     gsHaptic(NO);
 }
 
-_G61912705 *gsMakeResizeTarget(_G573996df *item, BOOL rightSide) {
+_G61912705 *gsMakeResizeTarget(_G573996df *item, NSUInteger corner) {
+    __block BOOL centered = NO;
+    __block NSInteger orientation = 0;
     __weak _G573996df *weakItem = item;
     __block CGSize size = CGSizeZero;
     __block BOOL small = NO;
@@ -761,8 +793,50 @@ _G61912705 *gsMakeResizeTarget(_G573996df *item, BOOL rightSide) {
     __block CGPoint startPoint = CGPointZero;
     _G61912705 *target = [_G61912705 new];
     target.block = (void (^)(void))^(id sender) {
-        gsResizeItem(weakItem, rightSide, &size, &small, &startWantScale, &startSpot,
-                     &look, &anchor, &startPoint, sender);
+        _G573996df *live = weakItem;
+        UIPanGestureRecognizer *pan = sender;
+        if (!live.window || live.splitRole || live.minimized || gsItemsByBundle[live.bundleId] != live) {
+            live.resizing = NO;
+            return;
+        }
+        if (pan.state == UIGestureRecognizerStateBegan) centered = !gsDuckClassic;
+        if (!centered) {
+            if (corner < 2) gsClassicResizeItem(live, corner == 1, &size, &small, &startWantScale,
+                                               &startSpot, &look, &anchor, &startPoint, pan);
+            return;
+        }
+        if (pan.state == UIGestureRecognizerStateBegan) {
+            gsStopThrowing(live, YES);
+            live.animSeq++;
+            live.hasHome = NO;
+            live.resizing = YES;
+            live.lift = 0;
+            live.bump = CGPointZero;
+            live.look = 1;
+            live.lookAnchor = CGPointMake(.5, .5);
+            orientation = live.orientation;
+            size = gsScaledScreenSize(1, live);
+            startPoint = gsGestureStartPoint(pan, live);
+            startSpot = live.spot;
+            startWantScale = live.scale;
+        }
+        if (live.orientation != orientation || gsDuckClassic || pan.state == UIGestureRecognizerStateCancelled ||
+            pan.state == UIGestureRecognizerStateFailed) {
+            live.resizing = NO;
+            if (live.orientation == orientation) {
+                live.wantScale = startWantScale;
+                live.spot = startSpot;
+                gsLayoutFloatWindow(live);
+            }
+            return;
+        }
+        CGPoint p = gsGesturePointForItem(pan, live);
+        live.wantScale = GSDuckZoom(startWantScale, size.width, size.height,
+                                     p.x-startPoint.x, p.y-startPoint.y, (unsigned)corner);
+        live.spot = startSpot;
+        live.resizing = pan.state != UIGestureRecognizerStateEnded;
+        [UIView performWithoutAnimation:^{ gsLayoutFloatWindow(live); }];
+        if (!live.resizing) GSSaveFloatLayout(live);
     };
     return target;
 }
@@ -850,10 +924,7 @@ void gsPinchItem(_G573996df *item, NSString *bundleId, double *startScale,
                          window.alpha = 0;
                      }
                      completion:^(BOOL finished) {
-                         [[NSNotificationCenter defaultCenter]
-                             postNotificationName:@"MCPVScreenUserClosed"
-                                           object:bundleId];
-                         gsCloseItemForBundle(bundleId);
+                         if (gsItemsByBundle[bundleId] == item) gsCloseBundle(bundleId);
                      }];
 }
 

@@ -1,4 +1,4 @@
-// Duck 浮窗 0.0.1 — notification banner adapter (SpringBoard only, ARC).
+// Duck 浮窗 0.0.2 — notification banner adapter (SpringBoard only, ARC).
 // Integration, arbitration and device-test checklist are at the end of this file.
 #import "GraceSplit.h"
 #import "GSFloatFeatures.h"
@@ -598,7 +598,7 @@ __attribute__((constructor)) static void GSNPInitialize(void) {
 }
 
 /*
- INTEGRATION / ACCEPTANCE NOTES — Duck 浮窗 0.0.1
+ INTEGRATION / ACCEPTANCE NOTES — Duck 浮窗 0.0.2
 
  - This is the only implementation file owned by the notification adapter.
    The existing .m wildcard in the gracesplit directory picks it up; do not add a second copy.
